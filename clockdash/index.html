@@ -52,6 +52,12 @@ button[aria-pressed="true"] { border-color: var(--series-1); box-shadow: inset 0
 .tile .label { color: var(--text-secondary); font-size: 12px; }
 .tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
 .tile .note { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tile[data-st] { border-left: 5px solid var(--st); padding-left: 10px;
+  background: color-mix(in srgb, var(--st) 11%, var(--surface-1)); }
+.tile[data-st="good"] { --st: var(--good); } .tile[data-st="warning"] { --st: var(--warning); }
+.tile[data-st="serious"] { --st: var(--serious); } .tile[data-st="critical"] { --st: var(--critical); }
+.tile .stl { font-size: 11px; font-weight: 600; letter-spacing: .02em; margin-top: 3px; color: var(--text); }
+.tile .stl i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--st); margin-right: 5px; vertical-align: 0; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .card { min-width: 0; }
 .wide { grid-column: 1 / -1; }
@@ -446,9 +452,22 @@ function table(tbl, head, rows, numCols) {
   for (const r of rows) { const row = tbl.insertRow(); r.forEach((c, i) => { const td = row.insertCell(); td.textContent = c; if (numCols.includes(i)) td.className = "num"; }); }
 }
 function kv(box, pairs) { box.textContent = ""; for (const [k, v] of pairs) { box.appendChild(h("div", k)); box.appendChild(h("div", v)); } }
-function tile(label, value, note) {
+// status: [level, rule text]; level = good | warning | serious | critical (always shown with icon + word, never colour alone)
+const ST_WORD = { good: "✓ good", warning: "⚠ fair", serious: "⚠ poor", critical: "✕ bad" };
+function tile(label, value, note, st) {
   const t = h("div", null, "tile"); t.appendChild(h("div", label, "label")); t.appendChild(h("div", value, "value"));
-  if (note) t.appendChild(h("div", note, "note")); return t;
+  if (note) t.appendChild(h("div", note, "note"));
+  if (st && st[0]) {
+    t.dataset.st = st[0];
+    const l = h("div", null, "stl"); l.appendChild(h("i")); l.appendChild(document.createTextNode(ST_WORD[st[0]])); t.appendChild(l);
+    t.title = label + " — " + st[1];
+  }
+  return t;
+}
+// grade v against ascending limits [good, fair, poor] (v <= limit); bigger is worse
+function grade(v, lim, rule) {
+  if (v == null || !isFinite(v)) return ["critical", "no data · " + rule];
+  return [v <= lim[0] ? "good" : v <= lim[1] ? "warning" : v <= lim[2] ? "serious" : "critical", rule];
 }
 
 let status = null, history = [], rangeH = 24, tcoSlope = null;
@@ -470,16 +489,29 @@ function render() {
   const p1 = (s.pps || {}).stats_1min, q1 = (s.ppsp || {}).stats_1min, n5 = (s.nmea || {}).stats_5min;
   const pol = (s.ppsp || {}).poller || {};
   const tiles = $("tiles"); tiles.textContent = "";
-  tiles.appendChild(tile("System clock offset", fmtSec(tr.system_offset_s), "RMS " + fmtSec(tr.rms_offset_s)));
-  tiles.appendChild(tile("PPS jitter (1 min)", q1 ? fmtSec(q1.sd) : "—", (q1 ? `poller · ${q1.n} pulses` : "no poller samples") + (p1 ? ` · kernel ${fmtSec(p1.sd)}` : "")));
+  const usOk = v => v == null ? null : Math.abs(v);
+  tiles.appendChild(tile("System clock offset", fmtSec(tr.system_offset_s), "RMS " + fmtSec(tr.rms_offset_s),
+    tr.ref_name ? grade(Math.max(usOk(tr.system_offset_s), usOk(tr.rms_offset_s)), [1e-6, 10e-6, 100e-6], "good ≤ 1 µs · fair ≤ 10 µs · poor ≤ 100 µs (larger of offset and RMS)") : ["critical", "not synchronised"]));
+  tiles.appendChild(tile("PPS jitter (1 min)", q1 ? fmtSec(q1.sd) : "—", (q1 ? `poller · ${q1.n} pulses` : "no poller samples") + (p1 ? ` · kernel ${fmtSec(p1.sd)}` : ""),
+    grade(q1 ? q1.sd : (p1 ? p1.sd : null), [200e-9, 1e-6, 5e-6], "std dev of the selected PPS source: good ≤ 200 ns · fair ≤ 1 µs · poor ≤ 5 µs")));
   tiles.appendChild(tile("PPS poller", !pol.running ? "✕ stopped" : pol.drop_pct != null ? pol.drop_pct + " % dropped" : "✓ running",
-    pol.running ? `${pol.window_min ?? 0} min · read gap ${pol.mean_gap_ns ?? "—"} ns · core ${pol.cpus_allowed ?? "?"}${(pol.others_on_core3 || []).length ? " · ⚠ shared" : " · ✓ alone"}` : "chrony falls back to kernel PPS"));
-  tiles.appendChild(tile("Crystal frequency", tr.freq_ppm != null ? tr.freq_ppm.toFixed(3) + " ppm" : "—", "skew " + (tr.skew_ppm ?? "—") + " ppm"));
-  tiles.appendChild(tile("Satellites", `${g.usat ?? "—"} / ${g.nsat ?? "—"}`, `used / tracked · ${FIXMODE[(g.fix || {}).mode] || "—"}`));
-  tiles.appendChild(tile("NMEA offset (5 min)", n5 ? fmtSec(n5.median) : "—", n5 ? `p5 ${fmtSec(n5.p5)} · p95 ${fmtSec(n5.p95)}` : ""));
-  tiles.appendChild(tile("CPU temperature", pi.temp_c != null ? pi.temp_c.toFixed(1) + " °C" : "—", `CPU ${pi.cpu_util ?? "—"}% busy · ${pi.cpu_mhz ?? "—"} MHz`));
-  tiles.appendChild(tile("Under-voltage (24 h)", (pi.undervolt_24h ?? "—") + " events", (pi.core_v != null ? "core " + pi.core_v.toFixed(3) + " V · " : "") + (pi.undervolt_now ? "✕ LOW NOW" : "✓ ok now")));
-  tiles.appendChild(tile("Temperature coefficient", tcoSlope ? (tcoSlope.slope >= 0 ? "+" : "") + tcoSlope.slope.toFixed(3) + " ppm/°C" : "—", tcoSlope ? `fit over ${tcoSlope.n} min · r ${tcoSlope.r.toFixed(2)}` : "needs history"));
+    pol.running ? `${pol.window_min ?? 0} min · read gap ${pol.mean_gap_ns ?? "—"} ns · core ${pol.cpus_allowed ?? "?"}${(pol.others_on_core3 || []).length ? " · ⚠ shared" : " · ✓ alone"}` : "chrony falls back to kernel PPS",
+    !pol.running ? ["critical", "ppspoll not running"] : (pol.others_on_core3 || []).length ? ["serious", "other tasks share core 3: " + pol.others_on_core3.join(", ")] :
+    grade(pol.drop_pct != null ? pol.drop_pct + (pol.missed ? 100 * pol.missed / Math.max(1, pol.sent + pol.dropped + pol.missed) : 0) : null, [30, 50, 80], "pulses dropped or missed: good ≤ 30 % · fair ≤ 50 % · poor ≤ 80 %")));
+  tiles.appendChild(tile("Crystal frequency", tr.freq_ppm != null ? tr.freq_ppm.toFixed(3) + " ppm" : "—", "skew " + (tr.skew_ppm ?? "—") + " ppm",
+    tr.freq_ppm != null && Math.abs(tr.freq_ppm) > 100 ? ["critical", "frequency error over 100 ppm"] :
+    grade(tr.skew_ppm, [0.01, 0.05, 0.2], "skew (frequency uncertainty): good ≤ 0.01 · fair ≤ 0.05 · poor ≤ 0.2 ppm")));
+  const fixm = (g.fix || {}).mode;
+  tiles.appendChild(tile("Satellites", `${g.usat ?? "—"} / ${g.nsat ?? "—"}`, `used / tracked · ${FIXMODE[fixm] || "—"}`,
+    fixm !== 3 ? ["critical", "no 3D fix"] : grade(g.usat == null ? null : -g.usat, [-8, -5, -4], "used in fix: good ≥ 8 · fair ≥ 5 · poor = 4")));
+  tiles.appendChild(tile("NMEA offset (5 min)", n5 ? fmtSec(n5.median) : "—", n5 ? `p5 ${fmtSec(n5.p5)} · p95 ${fmtSec(n5.p95)}` : "",
+    grade(n5 ? Math.abs(n5.median) : null, [5e-3, 20e-3, 100e-3], "|median| after correction: good ≤ 5 ms · fair ≤ 20 ms · poor ≤ 100 ms (must stay well under 500 ms)")));
+  tiles.appendChild(tile("CPU temperature", pi.temp_c != null ? pi.temp_c.toFixed(1) + " °C" : "—", `CPU ${pi.cpu_util ?? "—"}% busy · ${pi.cpu_mhz ?? "—"} MHz`,
+    pi.capped_now ? ["critical", "throttling now"] : grade(pi.temp_c, [70, 75, 80], "good ≤ 70 °C · fair ≤ 75 · poor ≤ 80 · bad > 80 (Pi 3 throttles at 80)")));
+  tiles.appendChild(tile("Under-voltage (24 h)", (pi.undervolt_24h ?? "—") + " events", (pi.core_v != null ? "core " + pi.core_v.toFixed(3) + " V · " : "") + (pi.undervolt_now ? "✕ LOW NOW" : "✓ ok now"),
+    pi.undervolt_now ? ["critical", "supply voltage low right now"] : grade(pi.undervolt_24h, [0, 5, 20], "events in 24 h: good 0 · fair ≤ 5 · poor ≤ 20 · bad > 20")));
+  tiles.appendChild(tile("Temperature coefficient", tcoSlope ? (tcoSlope.slope >= 0 ? "+" : "") + tcoSlope.slope.toFixed(3) + " ppm/°C" : "—", tcoSlope ? `fit over ${tcoSlope.n} min · r ${tcoSlope.r.toFixed(2)}` : "needs history",
+    tcoSlope ? grade(Math.abs(tcoSlope.slope), [0.05, 0.1, 0.3], "crystal sensitivity |slope|: good ≤ 0.05 · fair ≤ 0.1 · poor ≤ 0.3 ppm/°C") : null));
 
   const sats = g.satellites || [];
   const bySys = {}; for (const x of sats) { bySys[x.sys] = bySys[x.sys] || [0, 0]; bySys[x.sys][1]++; if (x.used) bySys[x.sys][0]++; }
