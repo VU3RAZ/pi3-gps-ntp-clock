@@ -253,6 +253,19 @@ def pi_health():
     return h
 
 
+def pulse_noise(samples, since):
+    """Per-pulse noise of a PPS source, insensitive to the system clock's slow wander: differences of
+    consecutive-second samples / sqrt(2). Returns robust (IQR/1.349) and plain std dev, in seconds."""
+    pts = [(round(t), o) for t, o in samples if t >= since]
+    d = [b[1] - a[1] for a, b in zip(pts, pts[1:]) if b[0] - a[0] == 1 and abs(b[1] - a[1]) < 20e-6]
+    if len(d) < 10:
+        return None
+    d.sort()
+    n = len(d)
+    iqr = d[(3 * n) // 4] - d[n // 4]
+    return {"n": n, "robust": iqr / 1.349 / 2 ** 0.5, "sd": statistics.pstdev(d) / 2 ** 0.5}
+
+
 def kernel_minus_poller(pps, ppsp):
     """Per-second difference kernel PPS - PPSP (both as chrony logs them, after configured offsets)."""
     k = {round(t): o for t, o in pps}
@@ -449,9 +462,9 @@ def main():
         nmea_recent = [o for t, o in ref.nmea if t > now - 300]
         status = {
             "time": now, "tracking": tracking, "sources": sources, "gps": g, "pi": health,
-            "pps": {"samples": list(ref.pps), "stats_1min": stats(pps_recent),
+            "pps": {"samples": list(ref.pps), "stats_1min": stats(pps_recent), "noise_5min": pulse_noise(ref.pps, now - 300),
                     "stats_15min": stats([o for _, o in ref.pps])},
-            "ppsp": {"samples": list(ref.ppsp), "stats_1min": stats(ppsp_recent),
+            "ppsp": {"samples": list(ref.ppsp), "stats_1min": stats(ppsp_recent), "noise_5min": pulse_noise(ref.ppsp, now - 300),
                      "stats_15min": stats([o for _, o in ref.ppsp]), "poller": pstat},
             "kernel_minus_poller": {"samples": diff, "stats_15min": stats([d for _, d in diff])},
             "nmea": {"samples": list(ref.nmea), "stats_5min": stats(nmea_recent),
@@ -479,6 +492,8 @@ def main():
                 "pps_sd": ps["sd"] if ps else None, "pps_mean": ps["mean"] if ps else None,
                 "nmea_median": ns["median"] if ns else None,
                 "ppsp_sd": qs["sd"] if qs else None, "ppsp_mean": qs["mean"] if qs else None,
+                "ppsp_noise": (pulse_noise(ref.ppsp, now - 300) or {}).get("robust"),
+                "pps_noise": (pulse_noise(ref.pps, now - 300) or {}).get("robust"),
                 "kmp_median": ds["median"] if ds else None,
                 "ppsp_drop": round(100 * pl["dropped"] / ptot, 1) if ptot else None,
                 "ppsp_missed": pl.get("missed"), "ppsp_gap": pl.get("gap_ns"),

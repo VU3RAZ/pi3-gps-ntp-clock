@@ -16,7 +16,8 @@ Each tile shows its status in three ways: a coloured bar on the left with a ligh
 | Tile | Graded on | Good | Fair | Poor | Bad |
 |---|---|---|---|---|---|
 | System clock offset | larger of the current offset and chrony's last correction | ≤ 1 µs | ≤ 10 µs | ≤ 100 µs | more, or not synchronised |
-| PPS jitter (1 min) | std dev of the selected PPS source | ≤ 200 ns | ≤ 1 µs | ≤ 5 µs | more, or no samples |
+| PPS jitter (kernel) | per-pulse noise of the kernel PPS, 5 min (see below) | ≤ 1 µs | ≤ 2 µs | ≤ 5 µs | more, or no samples |
+| PPSP jitter (poller) | per-pulse noise of ppspoll, 5 min | ≤ 50 ns | ≤ 100 ns | ≤ 300 ns | more, or no samples |
 | PPS poller | % of pulses dropped + missed (15 min) | ≤ 30 % | ≤ 50 % | ≤ 80 % | more, or not running |
 | Crystal frequency | chrony skew (also bad if \|frequency\| > 100 ppm) | ≤ 0.01 ppm | ≤ 0.05 | ≤ 0.2 | more |
 | Satellites | satellites used in the fix | ≥ 6 | 5 | 4 | no 3D fix |
@@ -24,6 +25,8 @@ Each tile shows its status in three ways: a coloured bar on the left with a ligh
 | CPU temperature | SoC temperature | ≤ 70 °C | ≤ 75 | ≤ 80 | > 80, or throttling now |
 | Under-voltage (24 h) | kernel "Undervoltage detected" events | 0 | ≤ 5 | ≤ 20 | more, or low right now |
 | Temperature coefficient | \|slope\| of frequency against temperature | ≤ 0.05 ppm/°C | ≤ 0.1 | ≤ 0.3 | more |
+
+**Per-pulse noise** is the robust spread (IQR/1.349) of differences between consecutive-second samples, divided by √2. A plain standard deviation of raw offsets over a minute mostly measures the *system clock* drifting between chrony's 16 s corrections (tens of ns per second when the temperature changes), not the PPS source. Differencing cancels that slow drift. The raw 1-minute standard deviation is still shown in each tile's note. The two jitter tiles use different scales because the two methods differ by more than tenfold. The source chrony is using is marked "★ reference".
 
 chrony's **RMS offset** is shown but deliberately not graded. It is a slowly decaying average of past corrections, so after one disturbance (for example a clock step) it stays high for hours while the clock itself is already at a few ns.
 

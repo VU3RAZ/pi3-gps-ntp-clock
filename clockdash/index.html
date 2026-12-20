@@ -492,8 +492,13 @@ function render() {
   const usOk = v => v == null ? null : Math.abs(v);
   tiles.appendChild(tile("System clock offset", fmtSec(tr.system_offset_s), "last correction " + fmtSec(tr.last_offset_s) + " · RMS " + fmtSec(tr.rms_offset_s),
     tr.ref_name ? grade(Math.max(usOk(tr.system_offset_s), usOk(tr.last_offset_s)), [1e-6, 10e-6, 100e-6], "current offset and last correction: good ≤ 1 µs · fair ≤ 10 µs · poor ≤ 100 µs (RMS is a slow long-term average, shown for information)") : ["critical", "not synchronised"]));
-  tiles.appendChild(tile("PPS jitter (1 min)", q1 ? fmtSec(q1.sd) : "—", (q1 ? `poller · ${q1.n} pulses` : "no poller samples") + (p1 ? ` · kernel ${fmtSec(p1.sd)}` : ""),
-    grade(q1 ? q1.sd : (p1 ? p1.sd : null), [200e-9, 1e-6, 5e-6], "std dev of the selected PPS source: good ≤ 200 ns · fair ≤ 1 µs · poor ≤ 5 µs")));
+  const refNote = id => tr.ref_name === id ? " · ★ reference" : " · backup";
+  const pn = (s.pps || {}).noise_5min, qn = (s.ppsp || {}).noise_5min;
+  const noiseRule = "per-pulse noise: spread of pulse-to-pulse differences ÷ √2 (robust), last 5 min — cancels the system clock's slow wander";
+  tiles.appendChild(tile("PPS jitter (kernel)", pn ? fmtSec(pn.robust) : "—", (pn ? `per pulse · 5 min` : "no kernel PPS samples") + (p1 ? ` · raw sd 1 min ${fmtSec(p1.sd)}` : "") + refNote("PPS"),
+    grade(pn ? pn.robust : null, [1e-6, 2e-6, 5e-6], noiseRule + ": good ≤ 1 µs · fair ≤ 2 µs · poor ≤ 5 µs")));
+  tiles.appendChild(tile("PPSP jitter (poller)", qn ? fmtSec(qn.robust) : "—", (qn ? `per pulse · 5 min` : "no poller samples") + (q1 ? ` · raw sd 1 min ${fmtSec(q1.sd)}` : "") + refNote("PPSP"),
+    grade(qn ? qn.robust : null, [50e-9, 100e-9, 300e-9], noiseRule + ": good ≤ 50 ns · fair ≤ 100 ns · poor ≤ 300 ns")));
   tiles.appendChild(tile("PPS poller", !pol.running ? "✕ stopped" : pol.drop_pct != null ? pol.drop_pct + " % dropped" : "✓ running",
     pol.running ? `${pol.window_min ?? 0} min · edge interval ${pol.mean_gap_ns ?? "—"} ns · core ${pol.cpus_allowed ?? "?"}${(pol.others_on_core3 || []).length ? " · ⚠ shared" : " · ✓ alone"}` : "chrony falls back to kernel PPS",
     !pol.running ? ["critical", "ppspoll not running"] : (pol.others_on_core3 || []).length ? ["serious", "other tasks share core 3: " + pol.others_on_core3.join(", ")] :

@@ -136,7 +136,7 @@ Both offsets in `chrony.conf` are specific to this hardware and setup. Don't cop
 
 `clockdash/clockdash.py` is a standard-library-only Python collector, run as a sandboxed systemd service. Every 5 s it writes `/run/clockdash/status.json`, and every minute it adds to a 48 h history. `index.html` is a single static page served by lighttpd under `/clock/`. It shows:
 
-- Status tiles coloured by performance (good / fair / poor / bad, each with an icon and a word; thresholds on hover): sync state, system offset, PPS jitter (poller and kernel), the poller's drop rate and edge interval, crystal frequency, satellites, NMEA offset, CPU temperature, under-voltage count, and the measured temperature coefficient (ppm/°C).
+- Status tiles coloured by performance (good / fair / poor / bad, each with an icon and a word; thresholds on hover): sync state, system offset, per-pulse jitter of the kernel PPS and of PPSP (separate tiles), the poller's drop rate and edge interval, crystal frequency, satellites, NMEA offset, CPU temperature, under-voltage count, and the measured temperature coefficient (ppm/°C).
 - A sky plot and signal-strength bars for every satellite (GPS, GLONASS, BeiDou, QZSS, SBAS).
 - Per-pulse charts for the last 15 min: PPSP, kernel PPS, kernel minus poller for the same pulse, and NMEA.
 - History over 1, 6, 24 or 48 h: system offset, jitter of both PPS sources, poller drop %, kernel-minus-poller median, frequency, temperature, satellites used, NMEA median.
