@@ -83,6 +83,7 @@ systemd/chrony.service.d/      override.conf: SCHED_FIFO 60, CPUAffinity=0-2; ra
 systemd/gpsd.service.d/cpu.conf  CPUAffinity=0-2
 systemd/var-log-chrony.mount   chrony logs on a 96 MB tmpfs (no SD wear from 1 Hz refclock logs)
 logrotate/chrony               daily, keep 2 (fits the tmpfs)
+logrotate/ppspoll              daily rotation of ppspoll's per-pulse log in /run (keep 2, compressed; SIGHUP reopens)
 systemd/gpsd-watchdog.*, sbin/gpsd-watchdog   restart gpsd if chrony's NMEA reach drops to 0
 clockdash/                     the web dashboard (collector + page + lighttpd alias + install.sh)
 tools/pi-thermal-log*          optional 1-minute CSV logger of temperature/throttling/chrony state
@@ -111,6 +112,7 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    ```sh
    cd ppspoll && make && make install
    systemctl daemon-reload && systemctl restart chrony && systemctl enable --now ppspoll
+   install -m 0644 ../logrotate/ppspoll /etc/logrotate.d/ppspoll   # if you use -l (per-pulse log in RAM)
    journalctl -u ppspoll -f          # one line per minute
    chronyc sources                    # PPSP should become '*'
    ```

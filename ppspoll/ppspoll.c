@@ -23,6 +23,8 @@
 // bracketed by the clock reads before the last low and after the first high read (~260 ns), midpoint
 // taken; dropped if the bracket exceeds -m ns.
 //
+// SIGHUP reopens the -l pulse log (for logrotate).
+//
 // Usage: ppspoll [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_ns] [-M 0|1] [-l pulses.csv]
 //   defaults: -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -M 1 -m 120 (method 0 default -m 2000)
 // chrony.conf:  refclock SOCK /run/chrony/ppspoll.sock refid PPSP poll 4 filter 16 precision 1e-7
@@ -63,8 +65,16 @@ struct sock_sample {           // chrony refclock_sock.c protocol
 #define EDGE_MAX_TICKS 3
 #define NCAL 48
 
-static volatile sig_atomic_t running = 1;
+static volatile sig_atomic_t running = 1, reopen_log = 0;
 static void on_signal(int s) { (void) s; running = 0; }
+static void on_hup(int s) { (void) s; reopen_log = 1; }   // logrotate: reopen the pulse log
+
+static FILE *open_log(const char *path) {
+    FILE *f = fopen(path, "a");
+    if (!f) { perror(path); return NULL; }
+    if (ftell(f) == 0) fprintf(f, "edge_ns,sent,period_ns,max_resid_ns,cal_agree\n");
+    return f;
+}
 
 static inline int64_t now_ns(void) {
     struct timespec ts;
@@ -189,13 +199,10 @@ int main(int argc, char **argv) {
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+    struct sigaction sh = {.sa_handler = on_hup};      // no SA_RESTART needed: only interrupts the sleep
+    sigaction(SIGHUP, &sh, NULL);
     setvbuf(stdout, NULL, _IOLBF, 0);
-    FILE *lf = NULL;
-    if (log_path) {
-        lf = fopen(log_path, "a");
-        if (!lf) perror(log_path);
-        else if (ftell(lf) == 0) fprintf(lf, "edge_ns,sent,period_ns,max_resid_ns,cal_agree\n");
-    }
+    FILE *lf = log_path ? open_log(log_path) : NULL;
 
     static uint64_t ring[RING];
     int sfd = -1;
@@ -308,6 +315,11 @@ int main(int argc, char **argv) {
                 t_prev2 = t_prev1;
                 t_prev1 = tr;
             }
+        }
+        if (reopen_log && log_path) {                // after the pulse, never inside the poll window
+            reopen_log = 0;
+            if (lf) fclose(lf);
+            lf = open_log(log_path);
         }
         if (found && lf) fprintf(lf, "%lld,%d,%.1f,%.1f,%d\n", (long long) edge, sent, width, resid, agree);
         if (!found && running) {

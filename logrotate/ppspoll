@@ -1,0 +1,13 @@
+# ppspoll per-pulse log lives in RAM (/run): keep today + 2 compressed days (~4 MB/day raw, ~1 MB compressed)
+/run/ppspoll/pulses.csv {
+    daily
+    rotate 2
+    compress
+    delaycompress
+    missingok
+    notifempty
+    nocreate
+    postrotate
+        /bin/systemctl kill -s HUP ppspoll.service >/dev/null 2>&1 || true
+    endscript
+}
