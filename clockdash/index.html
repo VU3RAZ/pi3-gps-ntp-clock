@@ -490,8 +490,8 @@ function render() {
   const pol = (s.ppsp || {}).poller || {};
   const tiles = $("tiles"); tiles.textContent = "";
   const usOk = v => v == null ? null : Math.abs(v);
-  tiles.appendChild(tile("System clock offset", fmtSec(tr.system_offset_s), "RMS " + fmtSec(tr.rms_offset_s),
-    tr.ref_name ? grade(Math.max(usOk(tr.system_offset_s), usOk(tr.rms_offset_s)), [1e-6, 10e-6, 100e-6], "good ≤ 1 µs · fair ≤ 10 µs · poor ≤ 100 µs (larger of offset and RMS)") : ["critical", "not synchronised"]));
+  tiles.appendChild(tile("System clock offset", fmtSec(tr.system_offset_s), "last correction " + fmtSec(tr.last_offset_s) + " · RMS " + fmtSec(tr.rms_offset_s),
+    tr.ref_name ? grade(Math.max(usOk(tr.system_offset_s), usOk(tr.last_offset_s)), [1e-6, 10e-6, 100e-6], "current offset and last correction: good ≤ 1 µs · fair ≤ 10 µs · poor ≤ 100 µs (RMS is a slow long-term average, shown for information)") : ["critical", "not synchronised"]));
   tiles.appendChild(tile("PPS jitter (1 min)", q1 ? fmtSec(q1.sd) : "—", (q1 ? `poller · ${q1.n} pulses` : "no poller samples") + (p1 ? ` · kernel ${fmtSec(p1.sd)}` : ""),
     grade(q1 ? q1.sd : (p1 ? p1.sd : null), [200e-9, 1e-6, 5e-6], "std dev of the selected PPS source: good ≤ 200 ns · fair ≤ 1 µs · poor ≤ 5 µs")));
   tiles.appendChild(tile("PPS poller", !pol.running ? "✕ stopped" : pol.drop_pct != null ? pol.drop_pct + " % dropped" : "✓ running",
