@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clock — raspberrypi-3</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f4f4f2; --surface-1: #ffffff; --border: #e2e2de;
+  --text-primary: #191919; --text-secondary: #666666; --grid: #ececec; --axis: #bdbdbd;
+  --series-1: #257de0; --muted-mark: #b9b9b9;
+  --seq-lo: #cce3fd; --seq-hi: #0e3d7e;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --good-text: #006c10; --critical-text: #b42324;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #2c2c2c;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #262626; --axis: #4a4a4a;
+    --series-1: #338ced; --muted-mark: #5a5a5a;
+    --seq-lo: #1757ac; --seq-hi: #cce3fd;
+    --good-text: #0aac23; --critical-text: #eb6263;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-0: #111111; --surface-1: #191919; --border: #2c2c2c;
+  --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #262626; --axis: #4a4a4a;
+  --series-1: #338ced; --muted-mark: #5a5a5a;
+  --seq-lo: #1757ac; --seq-hi: #cce3fd;
+  --good-text: #0aac23; --critical-text: #eb6263;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh;
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 16px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
+.sub { color: var(--text-secondary); font-size: 12px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-1); font-weight: 600; font-size: 13px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.spacer { flex: 1; }
+button { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button[aria-pressed="true"] { border-color: var(--series-1); box-shadow: inset 0 0 0 1px var(--series-1); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.tile .label { color: var(--text-secondary); font-size: 12px; }
+.tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .note { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.card { min-width: 0; }
+.wide { grid-column: 1 / -1; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.15);
+  display: none; z-index: 2; font-variant-numeric: tabular-nums; }
+.tip strong { display: block; font-size: 13px; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); margin: 4px 0; flex-wrap: wrap; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+td.num, th.num { text-align: right; }
+.tablewrap { overflow-x: auto; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kv div:nth-child(odd) { color: var(--text-secondary); }
+.flags { margin: 4px 0 0; padding-left: 18px; }
+.section-row { display: flex; align-items: center; gap: 8px; margin: 18px 0 8px; flex-wrap: wrap; }
+.section-row h2 { font-size: 16px; margin: 0; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>Clock — raspberrypi-3</h1>
+    <span id="syncpill" class="pill"><span class="dot"></span><span>loading…</span></span>
+    <span class="sub" id="updated"></span>
+    <span class="spacer"></span>
+    <button id="themebtn" type="button">Theme: auto</button>
+  </header>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Sky view</h2>
+      <div class="sub" id="skysub"></div>
+      <div class="legend" id="skylegend"></div>
+      <div class="chart" id="sky"></div>
+    </div>
+    <div class="card">
+      <h2>Satellite signal strength</h2>
+      <div class="sub">Carrier-to-noise (dB-Hz), strongest first</div>
+      <div class="legend"><span><i class="sw" style="background:var(--series-1)"></i>used in fix</span>
+        <span><i class="sw" style="background:var(--muted-mark)"></i>tracked, not used</span></div>
+      <div class="chart" id="snr"></div>
+      <details><summary>Satellite table</summary><div class="tablewrap"><table id="sattable"></table></div></details>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>PPSP offset, every pulse <span class="sub">(core-3 poller · chrony reference)</span></h2>
+      <div class="sub" id="ppspsub"></div>
+      <div class="chart" id="ppspchart"></div>
+    </div>
+    <div class="card">
+      <h2>Kernel PPS offset, every pulse <span class="sub">(interrupt · backup)</span></h2>
+      <div class="sub" id="ppssub"></div>
+      <div class="chart" id="ppschart"></div>
+    </div>
+    <div class="card">
+      <h2>Kernel PPS minus poller, same pulse</h2>
+      <div class="sub" id="kmpsub"></div>
+      <div class="chart" id="kmpchart"></div>
+    </div>
+    <div class="card">
+      <h2>NMEA (serial time) offset</h2>
+      <div class="sub" id="nmeasub"></div>
+      <div class="chart" id="nmeachart"></div>
+    </div>
+  </div>
+
+  <div class="section-row">
+    <h2>History</h2>
+    <span id="rangebtns"></span>
+    <span class="sub">1-minute samples, kept 48 h</span>
+  </div>
+  <div class="grid2">
+    <div class="card"><h2>System clock offset from PPS</h2><div class="sub">chrony's estimate of the system clock error</div><div class="chart" id="h_offset"></div></div>
+    <div class="card"><h2>PPSP (poller) jitter</h2><div class="sub">standard deviation of each minute's poller samples</div><div class="chart" id="h_ppspsd"></div></div>
+    <div class="card"><h2>Kernel PPS jitter</h2><div class="sub">standard deviation of each minute's interrupt-timestamped samples</div><div class="chart" id="h_ppssd"></div></div>
+    <div class="card"><h2>Poller: edges dropped</h2><div class="sub">% of pulses rejected each minute (an interrupt hit core 3 inside the read bracket)</div><div class="chart" id="h_ppspdrop"></div></div>
+    <div class="card"><h2>Kernel PPS minus poller</h2><div class="sub">median per minute — residual interrupt delay after the configured 8.9 µs correction</div><div class="chart" id="h_kmp"></div></div>
+    <div class="card"><h2>Crystal frequency error</h2><div class="sub">ppm, negative = Pi's crystal runs slow</div><div class="chart" id="h_freq"></div></div>
+    <div class="card"><h2>CPU temperature</h2><div class="sub">°C (frequency follows temperature)</div><div class="chart" id="h_temp"></div></div>
+    <div class="card"><h2>Satellites used in fix</h2><div class="sub">count</div><div class="chart" id="h_usat"></div></div>
+    <div class="card"><h2>NMEA offset (5-min median)</h2><div class="sub">serial-time delay after the configured correction</div><div class="chart" id="h_nmea"></div></div>
+  </div>
+
+  <div class="section-row">
+    <h2>Stability factors</h2>
+    <span class="sub">what moves the Pi's crystal: heat, load, power — same time range as History</span>
+  </div>
+  <div class="grid2">
+    <div class="card"><h2>Crystal frequency vs CPU temperature</h2><div class="sub" id="tcosub">each dot = one minute</div><div class="chart" id="h_tco"></div></div>
+    <div class="card"><h2>Temperature rate of change</h2><div class="sub">°C per 10 min — fast swings are what the clock can't follow</div><div class="chart" id="h_dtemp"></div></div>
+    <div class="card"><h2>CPU utilisation</h2><div class="sub">% busy (load heats the SoC and the crystal next to it)</div><div class="chart" id="h_util"></div></div>
+    <div class="card"><h2>Under-voltage events per hour</h2><div class="sub" id="uvsub">kernel "Undervoltage detected" messages</div><div class="chart" id="h_uv"></div></div>
+    <div class="card"><h2>Core voltage</h2><div class="sub">V (firmware-reported SoC core supply)</div><div class="chart" id="h_volt"></div></div>
+    <div class="card"><h2>CPU clock</h2><div class="sub">MHz — drops mean throttling (heat or low voltage)</div><div class="chart" id="h_mhz"></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card wide">
+      <h2>chrony sources</h2>
+      <div class="tablewrap"><table id="srctable"></table></div>
+    </div>
+    <div class="card">
+      <h2>PPS poller (core 3)</h2>
+      <div class="kv" id="pollkv"></div>
+      <div class="sub" style="margin-top:6px">Busy-polls GPIO 21 for ±0.5 ms around each expected pulse. The edge is bracketed by clock reads on both sides; a bracket wider than the limit means an interrupt hit core 3, so the pulse is dropped instead of sent to chrony.</div>
+    </div>
+    <div class="card">
+      <h2>chrony tracking</h2>
+      <div class="kv" id="trackkv"></div>
+    </div>
+    <div class="card">
+      <h2>GPS receiver</h2>
+      <div class="kv" id="gpskv"></div>
+    </div>
+    <div class="card">
+      <h2>Raspberry Pi health</h2>
+      <div class="kv" id="pikv"></div>
+      <ul class="flags" id="piflags"></ul>
+    </div>
+  </div>
+  <div class="sub">Data: <a href="data/status.json">status.json</a> · <a href="data/history.json">history.json</a> · refreshes every 5 s</div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function h(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+const css = (v) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
+
+// ---- formatting
+function fmtSec(s, digits = 3) {
+  if (s == null || isNaN(s)) return "—";
+  const a = Math.abs(s);
+  if (a >= 1) return (s).toPrecision(digits) + " s";
+  if (a >= 1e-3) return (s * 1e3).toPrecision(digits) + " ms";
+  if (a >= 1e-6) return (s * 1e6).toPrecision(digits) + " µs";
+  return (s * 1e9).toFixed(0) + " ns";
+}
+function fmtAge(sec) {
+  if (sec == null) return "—";
+  const d = Math.floor(sec / 86400), hh = Math.floor(sec % 86400 / 3600), mm = Math.floor(sec % 3600 / 60);
+  return (d ? d + "d " : "") + hh + "h " + mm + "m";
+}
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const hhmmss = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function niceTicks(lo, hi, n = 4) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step0 = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const ticks = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) ticks.push(+v.toPrecision(12));
+  return ticks;
+}
+// pick ns/µs/ms/s for a set of second-valued numbers from their typical magnitude (99th percentile)
+function timeUnit(vals) {
+  const a = vals.filter(v => v != null && isFinite(v)).map(Math.abs).sort((x, y) => x - y);
+  const m = a.length ? a[Math.floor(0.99 * (a.length - 1))] : 0;
+  return m >= 1 ? [1, "s"] : m >= 1e-3 ? [1e3, "ms"] : m >= 1e-6 ? [1e6, "µs"] : [1e9, "ns"];
+}
+function timeSeries(box, pts, o) {            // pts in seconds -> chart in an automatic unit
+  const [k, u] = timeUnit(pts.map(p => p[1]));
+  const minSpan = o.minSpanS ? o.minSpanS * k : undefined;
+  lineChart(box, pts.map(p => [p[0], p[1] == null ? null : p[1] * k]), Object.assign({}, o, {
+    minSpan, tickFmt: v => +v.toPrecision(6) + " " + u,
+    valFmt: v => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3)) + " " + u }));
+}
+function quantile(sorted, q) { return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))]; }
+
+// ---- line chart (single series, crosshair + tooltip). pts: [[t, v|null], ...]; v already in display units
+function lineChart(box, pts, o) {
+  box.textContent = "";
+  const W = Math.max(300, box.clientWidth), H = o.height || 170, m = { l: 52, r: 10, t: 8, b: 22 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label || "" }, box);
+  const tip = h("div", null, "tip"); box.appendChild(tip);
+  const valid = pts.filter(p => p[1] != null && isFinite(p[1]));
+  if (valid.length < 2) { el("text", { x: W / 2, y: H / 2, "text-anchor": "middle" }, svg).textContent = "no data yet"; return; }
+  const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+  const vs = valid.map(p => p[1]).sort((a, b) => a - b);
+  let lo = o.clip ? quantile(vs, 0.005) : vs[0], hi = o.clip ? quantile(vs, 0.995) : vs[vs.length - 1];
+  if (o.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (o.minSpan && hi - lo < o.minSpan) { const c = (hi + lo) / 2; lo = c - o.minSpan / 2; hi = c + o.minSpan / 2; }
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const ticks = niceTicks(lo, hi); lo = Math.min(lo, ticks[0]); hi = Math.max(hi, ticks[ticks.length - 1]);
+  const x = (t) => m.l + (t - t0) / ((t1 - t0) || 1) * (W - m.l - m.r);
+  const y = (v) => m.t + (hi - Math.min(hi, Math.max(lo, v))) / (hi - lo) * (H - m.t - m.b);
+  for (const tv of ticks) {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(tv), y2: y(tv), stroke: tv === 0 ? css("--axis") : css("--grid"), "stroke-width": 1 }, svg);
+    el("text", { x: m.l - 6, y: y(tv) + 4, "text-anchor": "end" }, svg).textContent = (o.tickFmt || String)(tv);
+  }
+  const span = t1 - t0, xstep = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200].find(s => span / s <= 6) || 86400;
+  for (let t = Math.ceil(t0 / xstep) * xstep; t <= t1; t += xstep) {
+    el("text", { x: x(t), y: H - 6, "text-anchor": "middle" }, svg).textContent = xstep < 60 ? hhmmss(t) : hhmm(t);
+  }
+  let d = "", pen = false, clipped = 0;
+  for (const p of pts) {
+    if (p[1] == null || !isFinite(p[1])) { pen = false; continue; }
+    if (p[1] < lo || p[1] > hi) clipped++;
+    d += (pen ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[1]).toFixed(1); pen = true;
+  }
+  el("path", { d, fill: "none", stroke: css("--series-1"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  if (o.onClipped) o.onClipped(clipped);
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" }, svg);
+  const mk = el("circle", { r: 4, fill: css("--series-1"), stroke: css("--surface-1"), "stroke-width": 2, visibility: "hidden" }, svg);
+  const hit = el("rect", { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: "transparent", tabindex: 0 }, svg);
+  const show = (cx) => {
+    const t = t0 + (cx - m.l) / (W - m.l - m.r) * (t1 - t0);
+    let best = valid[0];
+    for (const p of valid) if (Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+    cross.setAttribute("x1", x(best[0])); cross.setAttribute("x2", x(best[0])); cross.setAttribute("visibility", "visible");
+    mk.setAttribute("cx", x(best[0])); mk.setAttribute("cy", y(best[1])); mk.setAttribute("visibility", "visible");
+    tip.textContent = "";
+    tip.appendChild(h("strong", (o.valFmt || String)(best[1])));
+    tip.appendChild(document.createTextNode((o.timeFmt || hhmmss)(best[0])));
+    tip.style.display = "block";
+    const bw = box.clientWidth, px = x(best[0]) / W * bw;
+    tip.style.left = Math.min(bw - tip.offsetWidth, Math.max(0, px + 10)) + "px";
+    tip.style.top = "4px";
+  };
+  const hide = () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); mk.setAttribute("visibility", "hidden"); };
+  hit.addEventListener("pointermove", (e) => { const r = svg.getBoundingClientRect(); show((e.clientX - r.left) / r.width * W); });
+  hit.addEventListener("pointerleave", hide);
+  hit.addEventListener("focus", () => show(W - m.r)); hit.addEventListener("blur", hide);
+}
+
+// ---- scatter (x,y) with least-squares line
+function scatter(box, pts, o) {
+  box.textContent = "";
+  const W = Math.max(300, box.clientWidth), H = o.height || 200, m = { l: 52, r: 10, t: 8, b: 30 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label || "" }, box);
+  const tip = h("div", null, "tip"); box.appendChild(tip);
+  if (pts.length < 5) { el("text", { x: W / 2, y: H / 2, "text-anchor": "middle" }, svg).textContent = "not enough data yet"; return null; }
+  const xs = pts.map(p => p[0]).sort((a, b) => a - b), ys = pts.map(p => p[1]).sort((a, b) => a - b);
+  let x0 = quantile(xs, 0.005), x1 = quantile(xs, 0.995), y0 = quantile(ys, 0.01), y1 = quantile(ys, 0.99);
+  const px = (x1 - x0) * 0.06 || 1, py = (y1 - y0) * 0.08 || 0.05; x0 -= px; x1 += px; y0 -= py; y1 += py;
+  const xt = niceTicks(x0, x1, 5), yt = niceTicks(y0, y1, 4);
+  const X = (v) => m.l + (v - x0) / (x1 - x0) * (W - m.l - m.r), Y = (v) => m.t + (y1 - v) / (y1 - y0) * (H - m.t - m.b);
+  for (const t of yt) if (t >= y0 && t <= y1) { el("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: css("--grid") }, svg);
+    el("text", { x: m.l - 6, y: Y(t) + 4, "text-anchor": "end" }, svg).textContent = o.yFmt(t); }
+  for (const t of xt) if (t >= x0 && t <= x1) el("text", { x: X(t), y: H - 10, "text-anchor": "middle" }, svg).textContent = o.xFmt(t);
+  const inside = pts.filter(p => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1);
+  for (const p of inside) el("circle", { cx: X(p[0]), cy: Y(p[1]), r: 3, fill: css("--series-1"), "fill-opacity": 0.45 }, svg);
+  const n = pts.length, mx = pts.reduce((a, p) => a + p[0], 0) / n, my = pts.reduce((a, p) => a + p[1], 0) / n;
+  let sxy = 0, sxx = 0, syy = 0; for (const p of pts) { sxy += (p[0] - mx) * (p[1] - my); sxx += (p[0] - mx) ** 2; syy += (p[1] - my) ** 2; }
+  const slope = sxx ? sxy / sxx : 0, r = sxx && syy ? sxy / Math.sqrt(sxx * syy) : 0;
+  const la = Math.max(x0, xs[0]), lb = Math.min(x1, xs[xs.length - 1]);
+  el("line", { x1: X(la), y1: Y(my + slope * (la - mx)), x2: X(lb), y2: Y(my + slope * (lb - mx)), stroke: css("--text-primary"),
+    "stroke-width": 2, "stroke-dasharray": "6 4" }, svg);
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  const mk = el("circle", { r: 5, fill: css("--series-1"), stroke: css("--surface-1"), "stroke-width": 2, visibility: "hidden" }, svg);
+  hit.addEventListener("pointermove", (e) => {
+    const rc = svg.getBoundingClientRect(), cx = (e.clientX - rc.left) / rc.width * W, cy = (e.clientY - rc.top) / rc.height * H;
+    let best = null, bd = 1e9; for (const p of inside) { const d = (X(p[0]) - cx) ** 2 + (Y(p[1]) - cy) ** 2; if (d < bd) { bd = d; best = p; } }
+    if (!best) return;
+    mk.setAttribute("cx", X(best[0])); mk.setAttribute("cy", Y(best[1])); mk.setAttribute("visibility", "visible");
+    tip.textContent = ""; tip.appendChild(h("strong", o.yFmt(best[1]) + " at " + o.xFmt(best[0])));
+    tip.appendChild(document.createTextNode(hhmm(best[2]))); tip.style.display = "block";
+    tip.style.left = Math.min(box.clientWidth - tip.offsetWidth, X(best[0]) / W * box.clientWidth + 10) + "px"; tip.style.top = "0px";
+  });
+  hit.addEventListener("pointerleave", () => { tip.style.display = "none"; mk.setAttribute("visibility", "hidden"); });
+  return { slope, r, n };
+}
+
+// ---- simple bars over time (counts per bucket)
+function timeBars(box, buckets, o) {
+  box.textContent = "";
+  const W = Math.max(300, box.clientWidth), H = o.height || 150, m = { l: 36, r: 10, t: 8, b: 22 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label || "" }, box);
+  const tip = h("div", null, "tip"); box.appendChild(tip);
+  const max = Math.max(1, ...buckets.map(b => b[1])), yt = niceTicks(0, max, 3);
+  const stepT = yt.length > 1 ? yt[1] - yt[0] : 1;
+  while (yt[yt.length - 1] < max) yt.push(+(yt[yt.length - 1] + stepT).toPrecision(12));
+  const top = yt[yt.length - 1], Y = (v) => m.t + (1 - v / top) * (H - m.t - m.b);
+  for (const t of yt) { el("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: t === 0 ? css("--axis") : css("--grid") }, svg);
+    el("text", { x: m.l - 5, y: Y(t) + 4, "text-anchor": "end" }, svg).textContent = t; }
+  const slot = (W - m.l - m.r) / buckets.length, bw = Math.max(1, slot - 2);
+  const every = Math.ceil(buckets.length / 8);
+  buckets.forEach((b, i) => {
+    const x = m.l + i * slot + 1, g = el("g", {}, svg);
+    if (b[1] > 0) { const yy = Y(b[1]), r = Math.min(4, bw / 2), base = Y(0);
+      el("path", { d: `M${x},${base}V${yy + r}Q${x},${yy} ${x + r},${yy}H${x + bw - r}Q${x + bw},${yy} ${x + bw},${yy + r}V${base}Z`, fill: css("--series-1") }, g); }
+    if (i % every === 0) el("text", { x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, svg).textContent = hhmm(b[0]);
+    el("rect", { x: m.l + i * slot, y: m.t, width: slot, height: H - m.t - m.b, fill: "transparent" }, g)
+      .addEventListener("pointerenter", () => { tip.textContent = ""; tip.appendChild(h("strong", b[1] + " events"));
+        tip.appendChild(document.createTextNode(hhmm(b[0]) + "–" + hhmm(b[0] + o.bucket))); tip.style.display = "block";
+        tip.style.left = Math.min(box.clientWidth - tip.offsetWidth, Math.max(0, (x / W) * box.clientWidth - 30)) + "px"; tip.style.top = "0px"; });
+    g.addEventListener("pointerleave", () => tip.style.display = "none");
+  });
+}
+
+// ---- sky plot
+function skyPlot(box, sats) {
+  box.textContent = "";
+  const S = Math.min(420, Math.max(280, box.clientWidth)), c = S / 2, R = S / 2 - 22;
+  const svg = el("svg", { viewBox: `0 0 ${S} ${S}`, height: S, role: "img", "aria-label": "Satellite sky plot" }, box);
+  svg.style.maxWidth = S + "px"; svg.style.margin = "0 auto";
+  const tip = h("div", null, "tip"); box.appendChild(tip);
+  for (const e of [0, 30, 60]) {
+    el("circle", { cx: c, cy: c, r: R * (90 - e) / 90, fill: "none", stroke: css("--grid"), "stroke-width": 1 }, svg);
+    if (e) el("text", { x: c + 3, y: c - R * (90 - e) / 90 - 3 }, svg).textContent = e + "°";
+  }
+  for (const [a, lab] of [[0, "N"], [90, "E"], [180, "S"], [270, "W"]]) {
+    const rad = a * Math.PI / 180;
+    el("line", { x1: c, y1: c, x2: c + R * Math.sin(rad), y2: c - R * Math.cos(rad), stroke: css("--grid") }, svg);
+    el("text", { x: c + (R + 12) * Math.sin(rad), y: c - (R + 12) * Math.cos(rad) + 4, "text-anchor": "middle" }, svg).textContent = lab;
+  }
+  const lo = css("--seq-lo"), hi = css("--seq-hi");
+  const mix = (a, b, f) => { const p = (s) => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16)); const A = p(a), B = p(b);
+    return "rgb(" + A.map((v, i) => Math.round(v + (B[i] - v) * f)).join(",") + ")"; };
+  const sorted = [...sats].filter(s => s.el != null && s.az != null && s.el >= 0).sort((a, b) => (a.snr || 0) - (b.snr || 0));
+  for (const s of sorted) {
+    const rr = R * (90 - s.el) / 90, rad = s.az * Math.PI / 180, x = c + rr * Math.sin(rad), y = c - rr * Math.cos(rad);
+    const f = Math.min(1, Math.max(0, ((s.snr || 0) - 10) / 35));
+    const g = el("g", { tabindex: 0 }, svg);
+    if (s.used) el("circle", { cx: x, cy: y, r: 9, fill: (s.snr || 0) > 0 ? mix(lo, hi, f) : "none", stroke: css("--series-1"), "stroke-width": 2 }, g);
+    else el("circle", { cx: x, cy: y, r: 8, fill: "none", stroke: css("--muted-mark"), "stroke-width": 2, "stroke-dasharray": (s.snr || 0) > 0 ? "none" : "3 2" }, g);
+    el("text", { x: x + 12, y: y + 4 }, g).textContent = s.id;
+    el("circle", { cx: x, cy: y, r: 14, fill: "transparent" }, g);
+    const show = () => {
+      tip.textContent = "";
+      tip.appendChild(h("strong", s.snr ? s.snr + " dB-Hz" : "no signal"));
+      tip.appendChild(document.createTextNode(`${s.id} (${s.sys}) · el ${s.el}° az ${s.az}° · ${s.used ? "used" : "not used"}`));
+      tip.style.display = "block";
+      const bw = box.clientWidth, sc = bw / S;
+      tip.style.left = Math.min(bw - tip.offsetWidth, x * sc + 12) + "px"; tip.style.top = Math.max(0, y * sc - 40) + "px";
+    };
+    g.addEventListener("pointerenter", show); g.addEventListener("focus", show);
+    g.addEventListener("pointerleave", () => tip.style.display = "none"); g.addEventListener("blur", () => tip.style.display = "none");
+  }
+}
+
+// ---- SNR bars
+function snrBars(box, sats) {
+  box.textContent = "";
+  const list = [...sats].filter(s => s.snr > 0).sort((a, b) => b.snr - a.snr);
+  const W = Math.max(300, box.clientWidth), H = 190, m = { l: 30, r: 6, t: 8, b: 34 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Satellite signal strengths" }, box);
+  const tip = h("div", null, "tip"); box.appendChild(tip);
+  if (!list.length) { el("text", { x: W / 2, y: H / 2, "text-anchor": "middle" }, svg).textContent = "no satellites with signal"; return; }
+  const top = 50, y = (v) => m.t + (1 - Math.min(v, top) / top) * (H - m.t - m.b);
+  for (const tv of [0, 10, 20, 30, 40, 50]) {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(tv), y2: y(tv), stroke: tv === 0 ? css("--axis") : css("--grid") }, svg);
+    el("text", { x: m.l - 5, y: y(tv) + 4, "text-anchor": "end" }, svg).textContent = tv;
+  }
+  const slot = (W - m.l - m.r) / list.length, bw = Math.max(3, Math.min(22, slot - 2));
+  list.forEach((s, i) => {
+    const x = m.l + i * slot + (slot - bw) / 2, top_ = y(s.snr), base = y(0), r = Math.min(4, bw / 2);
+    const g = el("g", { tabindex: 0 }, svg);
+    el("path", { d: `M${x},${base}V${top_ + r}Q${x},${top_} ${x + r},${top_}H${x + bw - r}Q${x + bw},${top_} ${x + bw},${top_ + r}V${base}Z`,
+      fill: s.used ? css("--series-1") : css("--muted-mark") }, g);
+    if (slot >= 16) {
+      const t = el("text", { x: x + bw / 2, y: H - m.b + 12, "text-anchor": "end", transform: `rotate(-45 ${x + bw / 2} ${H - m.b + 12})` }, g);
+      t.textContent = s.id;
+    }
+    el("rect", { x: m.l + i * slot, y: m.t, width: slot, height: H - m.t - m.b, fill: "transparent" }, g);
+    const show = () => {
+      tip.textContent = ""; tip.appendChild(h("strong", s.snr + " dB-Hz"));
+      tip.appendChild(document.createTextNode(`${s.id} (${s.sys}) · el ${s.el}° · ${s.used ? "used" : "not used"}`));
+      tip.style.display = "block";
+      const bwid = box.clientWidth, px = (x + bw / 2) / W * bwid;
+      tip.style.left = Math.min(bwid - tip.offsetWidth, Math.max(0, px - tip.offsetWidth / 2)) + "px"; tip.style.top = "0px";
+    };
+    g.addEventListener("pointerenter", show); g.addEventListener("focus", show);
+    g.addEventListener("pointerleave", () => tip.style.display = "none"); g.addEventListener("blur", () => tip.style.display = "none");
+  });
+}
+
+// ---- tables & tiles
+function table(tbl, head, rows, numCols) {
+  tbl.textContent = "";
+  const tr = tbl.insertRow();
+  head.forEach((c, i) => { const th = h("th", c); if (numCols.includes(i)) th.className = "num"; tr.appendChild(th); });
+  for (const r of rows) { const row = tbl.insertRow(); r.forEach((c, i) => { const td = row.insertCell(); td.textContent = c; if (numCols.includes(i)) td.className = "num"; }); }
+}
+function kv(box, pairs) { box.textContent = ""; for (const [k, v] of pairs) { box.appendChild(h("div", k)); box.appendChild(h("div", v)); } }
+function tile(label, value, note) {
+  const t = h("div", null, "tile"); t.appendChild(h("div", label, "label")); t.appendChild(h("div", value, "value"));
+  if (note) t.appendChild(h("div", note, "note")); return t;
+}
+
+let status = null, history = [], rangeH = 24, tcoSlope = null;
+const FIXMODE = { 0: "unknown", 1: "no fix", 2: "2D fix", 3: "3D fix" };
+
+function render() {
+  if (!status) return;
+  const s = status, tr = s.tracking || {}, g = s.gps || {}, pi = s.pi || {};
+  // sync pill: status color + icon-free label
+  const pill = $("syncpill"); pill.textContent = "";
+  let state = "critical", label = "Not synchronised";
+  if (tr.ref_name === "PPSP" && tr.stratum === 1) { state = "good"; label = "Locked to GPS PPS via core-3 poller · stratum 1"; }
+  else if (tr.ref_name === "PPS" && tr.stratum === 1) { state = "warning"; label = "Locked to kernel PPS (backup) · poller not selected · stratum 1"; }
+  else if (tr.ref_name) { state = "warning"; label = `Synced to ${tr.ref_name} · stratum ${tr.stratum}`; }
+  const dot = h("span", null, "dot"); dot.style.background = css("--" + state); pill.appendChild(dot);
+  pill.appendChild(h("span", (state === "good" ? "✓ " : state === "warning" ? "⚠ " : "✕ ") + label));
+  $("updated").textContent = "updated " + hhmmss(s.time) + (Date.now() / 1000 - s.time > 20 ? " (stale!)" : "");
+
+  const p1 = (s.pps || {}).stats_1min, q1 = (s.ppsp || {}).stats_1min, n5 = (s.nmea || {}).stats_5min;
+  const pol = (s.ppsp || {}).poller || {};
+  const tiles = $("tiles"); tiles.textContent = "";
+  tiles.appendChild(tile("System clock offset", fmtSec(tr.system_offset_s), "RMS " + fmtSec(tr.rms_offset_s)));
+  tiles.appendChild(tile("PPS jitter (1 min)", q1 ? fmtSec(q1.sd) : "—", (q1 ? `poller · ${q1.n} pulses` : "no poller samples") + (p1 ? ` · kernel ${fmtSec(p1.sd)}` : "")));
+  tiles.appendChild(tile("PPS poller", !pol.running ? "✕ stopped" : pol.drop_pct != null ? pol.drop_pct + " % dropped" : "✓ running",
+    pol.running ? `${pol.window_min ?? 0} min · read gap ${pol.mean_gap_ns ?? "—"} ns · core ${pol.cpus_allowed ?? "?"}${(pol.others_on_core3 || []).length ? " · ⚠ shared" : " · ✓ alone"}` : "chrony falls back to kernel PPS"));
+  tiles.appendChild(tile("Crystal frequency", tr.freq_ppm != null ? tr.freq_ppm.toFixed(3) + " ppm" : "—", "skew " + (tr.skew_ppm ?? "—") + " ppm"));
+  tiles.appendChild(tile("Satellites", `${g.usat ?? "—"} / ${g.nsat ?? "—"}`, `used / tracked · ${FIXMODE[(g.fix || {}).mode] || "—"}`));
+  tiles.appendChild(tile("NMEA offset (5 min)", n5 ? fmtSec(n5.median) : "—", n5 ? `p5 ${fmtSec(n5.p5)} · p95 ${fmtSec(n5.p95)}` : ""));
+  tiles.appendChild(tile("CPU temperature", pi.temp_c != null ? pi.temp_c.toFixed(1) + " °C" : "—", `CPU ${pi.cpu_util ?? "—"}% busy · ${pi.cpu_mhz ?? "—"} MHz`));
+  tiles.appendChild(tile("Under-voltage (24 h)", (pi.undervolt_24h ?? "—") + " events", (pi.core_v != null ? "core " + pi.core_v.toFixed(3) + " V · " : "") + (pi.undervolt_now ? "✕ LOW NOW" : "✓ ok now")));
+  tiles.appendChild(tile("Temperature coefficient", tcoSlope ? (tcoSlope.slope >= 0 ? "+" : "") + tcoSlope.slope.toFixed(3) + " ppm/°C" : "—", tcoSlope ? `fit over ${tcoSlope.n} min · r ${tcoSlope.r.toFixed(2)}` : "needs history"));
+
+  const sats = g.satellites || [];
+  const bySys = {}; for (const x of sats) { bySys[x.sys] = bySys[x.sys] || [0, 0]; bySys[x.sys][1]++; if (x.used) bySys[x.sys][0]++; }
+  $("skysub").textContent = Object.entries(bySys).map(([k, v]) => `${k} ${v[0]}/${v[1]}`).join(" · ") + (g.age_s > 10 ? ` · gpsd silent ${g.age_s}s` : "");
+  const lg = $("skylegend"); lg.textContent = "";
+  const l1 = h("span"); const s1 = h("i", null, "sw"); s1.style.cssText = "background:var(--seq-hi);border:2px solid var(--series-1);border-radius:50%"; l1.append(s1, "used (fill darker = stronger signal)");
+  const l2 = h("span"); const s2 = h("i", null, "sw"); s2.style.cssText = "border:2px solid var(--muted-mark);border-radius:50%"; l2.append(s2, "not used (dashed = no signal)");
+  lg.append(l1, l2);
+  skyPlot($("sky"), sats);
+  snrBars($("snr"), sats);
+  table($("sattable"), ["Sat", "System", "Elev °", "Azim °", "SNR dB-Hz", "Used"],
+    [...sats].sort((a, b) => (b.snr || 0) - (a.snr || 0)).map(x => [x.id, x.sys, x.el ?? "", x.az ?? "", x.snr ?? "", x.used ? "yes" : "no"]), [2, 3, 4]);
+
+  const pps = (s.pps || {}).samples || [], p15 = (s.pps || {}).stats_15min;
+  $("ppssub").textContent = p15 ? `last ${Math.round((pps[pps.length - 1][0] - pps[0][0]) / 60)} min · ${p15.n} pulses · sd ${fmtSec(p15.sd)} · range ${fmtSec(p15.min)} … ${fmtSec(p15.max)}` : "";
+  timeSeries($("ppschart"), pps, { label: "PPS offset", clip: true, zero: true, minSpanS: 200e-9,
+    onClipped: n => { if (n) $("ppssub").textContent += ` · ${n} outliers drawn at the edge`; } });
+  const pp = (s.ppsp || {}).samples || [], q15 = (s.ppsp || {}).stats_15min;
+  $("ppspsub").textContent = q15 && pp.length > 1 ? `last ${Math.round((pp[pp.length - 1][0] - pp[0][0]) / 60)} min · ${q15.n} pulses · sd ${fmtSec(q15.sd)} · p5…p95 ${fmtSec(q15.p5)} … ${fmtSec(q15.p95)}` : "no poller samples";
+  timeSeries($("ppspchart"), pp, { label: "PPSP offset", clip: true, zero: true, minSpanS: 200e-9,
+    onClipped: n => { if (n) $("ppspsub").textContent += ` · ${n} outliers drawn at the edge`; } });
+  const km = (s.kernel_minus_poller || {}).samples || [], k15 = (s.kernel_minus_poller || {}).stats_15min;
+  $("kmpsub").textContent = k15 ? `${k15.n} paired pulses · median ${fmtSec(k15.median)} · p5…p95 ${fmtSec(k15.p5)} … ${fmtSec(k15.p95)} — spread here is interrupt-latency jitter` : "needs both sources";
+  timeSeries($("kmpchart"), km, { label: "kernel minus poller", clip: true, zero: true, minSpanS: 1e-6,
+    onClipped: n => { if (n) $("kmpsub").textContent += ` · ${n} outliers drawn at the edge`; } });
+  const pm = pol.minutes || [];
+  kv($("pollkv"), [["State", pol.running ? `✓ running · SCHED_FIFO ${pol.rt_priority ?? "?"}` : "✕ not running"],
+    ["Allowed CPUs", pol.cpus_allowed ?? "—"], ["Other tasks on core 3", pol.running ? ((pol.others_on_core3 || []).join(", ") || "✓ none") : "—"],
+    ["CPU use", pol.cpu_pct != null ? pol.cpu_pct + " %" : "—"],
+    ["Last minute", pol.last ? `${pol.last.sent} sent · ${pol.last.dropped} dropped · ${pol.last.missed} missed` : "—"],
+    [`Last ${pol.window_min ?? 0} min`, pol.sent != null ? `${pol.sent} sent · ${pol.dropped} dropped (${pol.drop_pct} %) · ${pol.missed} missed` : "—"],
+    ["Mean read bracket", pol.mean_gap_ns != null ? pol.mean_gap_ns + " ns" : "—"], ["Drop limit", pol.max_gap_ns != null ? pol.max_gap_ns + " ns" : "—"],
+    ["Socket errors", pm.length ? String(pm.reduce((a, r) => a + r.sockerr, 0)) : "—"]]);
+  const nm = (s.nmea || {}).samples || [], n15 = (s.nmea || {}).stats_15min;
+  $("nmeasub").textContent = n15 ? `last 15 min · median ${fmtSec(n15.median)} · sd ${fmtSec(n15.sd)} (u-blox serial-timing jitter)` : "";
+  timeSeries($("nmeachart"), nm, { label: "NMEA offset", clip: true, zero: true, minSpanS: 2e-3 });
+
+  const srcs = s.sources || [];
+  table($("srctable"), ["Status", "Source", "Stratum", "Poll", "Reach (octal)", "Offset", "± error", "Std dev", "Freq ppm"],
+    srcs.map(x => [(x.state === "*" ? "✓ selected" : x.state === "+" ? "+ combined" : x.state === "-" ? "– not used" :
+      x.state === "?" ? "? unusable" : x.state === "x" ? "✕ falseticker" : x.state === "~" ? "~ too variable" : x.state),
+      x.name, x.stratum, 2 ** x.poll + " s", x.reach + (x.reach === "377" ? " ✓" : ""),
+      fmtSec(x.offset_s), fmtSec(x.error_s), fmtSec(x.sd_s), x.freq_ppm ?? "—"]), [2, 3, 5, 6, 7, 8]);
+
+  kv($("trackkv"), [["Reference", `${tr.ref_name || "—"} (stratum ${tr.stratum ?? "—"})`], ["System offset", fmtSec(tr.system_offset_s)],
+    ["Last offset", fmtSec(tr.last_offset_s)], ["RMS offset", fmtSec(tr.rms_offset_s)],
+    ["Frequency", (tr.freq_ppm ?? "—") + " ppm"], ["Residual freq", (tr.resid_freq_ppm ?? "—") + " ppm"],
+    ["Skew", (tr.skew_ppm ?? "—") + " ppm"], ["Root delay", fmtSec(tr.root_delay_s)],
+    ["Root dispersion", fmtSec(tr.root_dispersion_s)], ["Update interval", (tr.update_interval_s ?? "—") + " s"], ["Leap status", tr.leap || "—"]]);
+
+  const fx = g.fix || {}, dop = g.dop || {}, dev = g.device || {};
+  kv($("gpskv"), [["Receiver", `${dev.driver || "—"} on ${dev.path || "—"} @ ${dev.bps || "—"} bd`],
+    ["Fix", FIXMODE[fx.mode] || "—"], ["GPS time", fx.time || "—"], ["Leap seconds", fx.leapseconds ?? "—"],
+    ["Position", fx.lat != null ? `${fx.lat.toFixed(5)}, ${fx.lon.toFixed(5)}` : "—"],
+    ["Altitude (MSL)", fx.altMSL != null ? fx.altMSL.toFixed(1) + " m" : "—"],
+    ["Est. error", fx.eph != null ? `horiz ${fx.eph.toFixed(1)} m · vert ${fx.epv != null ? fx.epv.toFixed(1) : "—"} m` : "—"],
+    ["DOP", ["hdop", "vdop", "pdop", "tdop"].map(k => `${k.slice(0, 1).toUpperCase()} ${dop[k] != null ? dop[k].toFixed(2) : "—"}`).join(" · ")],
+    ["Last gpsd message", g.age_s != null ? g.age_s + " s ago" : "—"]]);
+
+  kv($("pikv"), [["Temperature", pi.temp_c != null ? pi.temp_c.toFixed(1) + " °C" : "—"], ["CPU busy", (pi.cpu_util ?? "—") + " %"],
+    ["CPU clock", (pi.cpu_mhz ?? "—") + " MHz"], ["Core voltage", pi.core_v != null ? pi.core_v.toFixed(4) + " V" : "—"],
+    ["Under-voltage events", `${pi.undervolt_24h ?? "—"} in 24 h${pi.undervolt_now ? " · LOW NOW" : ""}`], ["Load (1/5/15 min)", (pi.load || []).join(" / ") || "—"],
+    ["Uptime", fmtAge(pi.uptime_s)], ["Throttle register", pi.throttled || "—"]]);
+  const fl = $("piflags"); fl.textContent = "";
+  for (const f of pi.throttled_flags || []) {
+    const li = h("li", (/now/.test(f) ? "✕ " : "⚠ ") + f); li.style.color = /now/.test(f) ? css("--critical-text") : ""; fl.appendChild(li);
+  }
+  if (!(pi.throttled_flags || []).length) fl.appendChild(h("li", "✓ no power or thermal events since boot"));
+}
+
+function renderHistory() {
+  const now = Date.now() / 1000, hs = history.filter(r => r.t >= now - rangeH * 3600);
+  const tf = rangeH > 24 ? (t => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })) : hhmm;
+  const ser = (k, f) => hs.map(r => [r.t, r[k] == null ? null : f(r[k])]);
+  timeSeries($("h_offset"), ser("sys_offset", v => v), { label: "System offset", clip: true, zero: true, minSpanS: 100e-9, timeFmt: tf });
+  timeSeries($("h_ppssd"), ser("pps_sd", v => v), { label: "Kernel PPS jitter", clip: true, zero: true, minSpanS: 100e-9, timeFmt: tf });
+  timeSeries($("h_ppspsd"), ser("ppsp_sd", v => v), { label: "PPSP jitter", clip: true, zero: true, minSpanS: 100e-9, timeFmt: tf });
+  lineChart($("h_ppspdrop"), ser("ppsp_drop", v => v), { label: "edges dropped", zero: true, minSpan: 10, tickFmt: v => v + "%", valFmt: v => v.toFixed(1) + " %", timeFmt: tf });
+  timeSeries($("h_kmp"), ser("kmp_median", v => v), { label: "kernel minus poller", clip: true, zero: true, minSpanS: 1e-6, timeFmt: tf });
+  lineChart($("h_freq"), ser("freq", v => v), { label: "Frequency ppm", minSpan: 0.1, tickFmt: v => v.toFixed(2), valFmt: v => v.toFixed(3) + " ppm", timeFmt: tf });
+  lineChart($("h_temp"), ser("temp", v => v), { label: "Temperature", minSpan: 2, tickFmt: v => v + "°", valFmt: v => v.toFixed(1) + " °C", timeFmt: tf });
+  lineChart($("h_usat"), ser("usat", v => v), { label: "Satellites used", zero: true, minSpan: 4, tickFmt: v => v, valFmt: v => v + " satellites", timeFmt: tf });
+  // stability factors
+  const tco = hs.filter(r => r.temp != null && r.freq != null && r.ref !== null).map(r => [r.temp, r.freq, r.t]);
+  const fit = scatter($("h_tco"), tco, { label: "frequency vs temperature", xFmt: v => (+v.toFixed(1)) + "°", yFmt: v => v.toFixed(2) + " ppm" });
+  $("tcosub").textContent = fit ? `each dot = one minute · fitted slope ${fit.slope >= 0 ? "+" : ""}${fit.slope.toFixed(3)} ppm/°C (r = ${fit.r.toFixed(2)}, ${fit.n} min)` : "each dot = one minute";
+  tcoSlope = fit;
+  const dT = []; for (let i = 0; i < hs.length; i++) { const r = hs[i]; let j = i; while (j > 0 && r.t - hs[j - 1].t <= 600) j--;
+    const a = hs[j]; dT.push([r.t, (r.temp != null && a.temp != null && r.t - a.t >= 300) ? (r.temp - a.temp) / (r.t - a.t) * 600 : null]); }
+  lineChart($("h_dtemp"), dT, { label: "temperature rate", zero: true, minSpan: 1, tickFmt: v => (+v.toFixed(2)) + "°", valFmt: v => v.toFixed(2) + " °C / 10 min", timeFmt: tf });
+  lineChart($("h_util"), ser("cpu_util", v => v), { label: "CPU utilisation", zero: true, minSpan: 10, tickFmt: v => v + "%", valFmt: v => v.toFixed(0) + " %", timeFmt: tf });
+  lineChart($("h_volt"), ser("core_v", v => v), { label: "core voltage", minSpan: 0.05, tickFmt: v => v.toFixed(3), valFmt: v => v.toFixed(4) + " V", timeFmt: tf });
+  lineChart($("h_mhz"), ser("cpu_mhz", v => v), { label: "CPU clock", minSpan: 200, tickFmt: v => v + "", valFmt: v => v.toFixed(0) + " MHz", timeFmt: tf });
+  const ev = ((status || {}).pi || {}).undervolt_events || [], bucket = 3600, start = Math.floor((now - rangeH * 3600) / bucket) * bucket, bk = [];
+  for (let t = start; t <= now; t += bucket) bk.push([t, ev.filter(e => e >= t && e < t + bucket).length]);
+  timeBars($("h_uv"), bk, { label: "under-voltage events per hour", bucket });
+  $("uvsub").textContent = `kernel "Undervoltage detected" messages · ${ev.filter(e => e >= now - rangeH * 3600).length} in the last ${rangeH} h`;
+  timeSeries($("h_nmea"), ser("nmea_median", v => v), { label: "NMEA offset", clip: true, zero: true, minSpanS: 2e-3, timeFmt: tf });
+}
+
+const rb = $("rangebtns");
+for (const r of [1, 6, 24, 48]) {
+  const b = h("button", r + " h"); b.type = "button"; b.setAttribute("aria-pressed", String(r === rangeH));
+  b.addEventListener("click", () => { rangeH = r; [...rb.children].forEach(x => x.setAttribute("aria-pressed", String(x === b))); renderHistory(); });
+  rb.appendChild(b); rb.appendChild(document.createTextNode(" "));
+}
+
+const themes = ["auto", "light", "dark"]; let ti = themes.indexOf(localStorage.getItem("clockdash-theme") || "auto");
+function applyTheme() {
+  const t = themes[ti]; if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", t);
+  $("themebtn").textContent = "Theme: " + t; render(); renderHistory();
+}
+$("themebtn").addEventListener("click", () => { ti = (ti + 1) % 3; localStorage.setItem("clockdash-theme", themes[ti]); applyTheme(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { render(); renderHistory(); });
+
+async function load(path) { const r = await fetch(path + "?" + Date.now(), { cache: "no-store" }); if (!r.ok) throw new Error(r.status); return r.json(); }
+async function tick() { try { status = await load("data/status.json"); render(); } catch (e) { $("updated").textContent = "cannot load data/status.json (" + e.message + ")"; } }
+async function tickHist() { try { history = await load("data/history.json"); renderHistory(); render(); } catch (e) { /* history appears after the first minute */ } }
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { render(); renderHistory(); }, 200); });
+applyTheme(); tick(); tickHist(); setInterval(tick, 5000); setInterval(tickHist, 60000);
+</script>
+</body>
+</html>

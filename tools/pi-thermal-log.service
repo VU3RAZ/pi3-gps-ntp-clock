@@ -1,0 +1,5 @@
+[Unit]
+Description=Log temperature and chrony state
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pi-thermal-log

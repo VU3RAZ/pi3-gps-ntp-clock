@@ -1,0 +1,7 @@
+#!/bin/sh
+# Restart gpsd if chrony has had no NMEA samples (gpsd loses SHM after device reopen)
+reach=$(chronyc -n -c sources | awk -F, '$3=="NMEA"{print $6}')
+up=$(systemctl show gpsd -p ActiveEnterTimestampMonotonic --value)
+now=$(cut -d. -f1 /proc/uptime)
+[ "$reach" = "0" ] && [ $((now - up/1000000)) -gt 300 ] && { logger -t gpsd-watchdog "NMEA reach 0, restarting gpsd"; systemctl restart gpsd; }
+exit 0

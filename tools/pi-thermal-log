@@ -1,0 +1,14 @@
+#!/bin/sh
+# 24 h log of temperature/throttle vs chrony (installed 2026-12-20, self-disables)
+D=/var/log/pi-thermal; F=$D/pi-thermal.csv; mkdir -p $D
+[ -f $F ] || echo "utc,temp_c,throttled,arm_mhz,core_mhz,volts,ref,sys_offset_s,last_offset_s,rms_offset_s,freq_ppm,resid_freq_ppm,skew_ppm,root_disp_s,load1" > $F
+t=$(vcgencmd measure_temp | tr -dc 0-9.)
+th=$(vcgencmd get_throttled | cut -d= -f2)
+arm=$(($(vcgencmd measure_clock arm | cut -d= -f2)/1000000))
+core=$(($(vcgencmd measure_clock core | cut -d= -f2)/1000000))
+v=$(vcgencmd measure_volts core | tr -dc 0-9.)
+c=$(chronyc -c tracking | awk -F, '{print $2","$5","$6","$7","$8","$9","$10","$12}')
+l=$(cut -d" " -f1 /proc/loadavg)
+echo "$(date -u +%FT%TZ),$t,$th,$arm,$core,$v,$c,$l" >> $F
+[ $(date +%s) -gt $(cat /var/lib/pi-thermal.stop) ] && systemctl disable --now pi-thermal-log.timer
+exit 0

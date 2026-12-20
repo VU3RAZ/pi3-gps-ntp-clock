@@ -1,0 +1,146 @@
+# Raspberry Pi 3 GPS-disciplined NTP server: sub-µs PPS on a dedicated core
+
+A stratum-1 NTP server built from a **Raspberry Pi 3B** and a **u-blox M8** GPS with a PPS output, running chrony.
+
+The main change from a standard Pi PPS setup is **`ppspoll`**. It timestamps the GPS pulse by polling the GPIO pin on an isolated CPU core, instead of relying on the kernel's interrupt-driven `pps-gpio` driver. On a Pi 3 that removes a **systematic ≈9 µs delay** and most of the jitter.
+
+Also included:
+- the tuned chrony, gpsd and systemd configuration;
+- fixes for several traps found along the way;
+- **clockdash**, a small dependency-free web dashboard for the clock.
+
+## Results (same Pi, same GPS, same hour)
+
+| | Kernel PPS (`pps-gpio` interrupt) | **ppspoll (core 3 poller)** |
+|---|---|---|
+| chrony filtered spread (`sourcestats` std dev) | 300 ns – 1.5 µs | **19 – 140 ns** |
+| raw samples, 5th–95th percentile width | 4 – 6 µs | **≈1.3 µs** |
+| systematic delay vs the actual edge | **≈ +8.9 µs (late)** | ≈ +0.13 µs (half the read bracket) |
+| samples discarded as unreliable | none (it can't tell) | 10–25 % (it can tell) |
+| CPU cost | — | ≈0.1–0.7 % of one core |
+
+The 8.9 µs is not jitter: the kernel source was making the whole clock run about 9 µs behind UTC. With ppspoll preferred, the kernel PPS stays configured as a backup with that delay compensated (`offset 8.9e-6`).
+
+## How it works
+
+### Why the kernel PPS is slow and noisy on a Pi 3
+On a Pi 3, a GPIO edge goes first to the GPIO block, then to the VideoCore interrupt controller, then to the ARM local interrupt controller, and only then reaches a core. That core finds the GPIO bank, calls the pinctrl handler, which calls the PPS handler, which finally reads the clock. Every step involves peripheral-bus reads, and the latency adds up to several µs. Worse, it varies:
+
+- **Peripheral interrupts are dealt round-robin to all four cores**, and on this SoC their affinity **cannot be changed** (`/proc/irq/*/smp_affinity` returns `Operation not permitted`). The PPS interrupt lands on whichever core is next, busy or not.
+- **The USB controller (`dwc_otg`) raises thousands of FIQs per second**, which outrank normal interrupts. With a USB device streaming (an SDR, say), a PPS edge often has to wait for one to finish.
+- The driver stamps the time *after* all of that, so it cannot know how late it was.
+
+### What ppspoll does instead
+- Core 3 is removed from the scheduler (`isolcpus=3`). chronyd and gpsd are pinned to cores 0–2, so **ppspoll is the only user task on core 3**. It runs at `SCHED_FIFO` priority 70 with its memory locked.
+- Each second it sleeps until **0.5 ms before the expected edge**, then busy-polls the GPIO level register (`GPLEV0` via `/dev/gpiomem`). It reads the clock between consecutive pin reads.
+- **The edge is bracketed by clock reads on both sides.** If read *k−1* saw low and read *k* saw high, the edge lies between the clock read before *k−1* and the clock read after *k*. The timestamp is the midpoint; the bracket is typically ≈270 ns.
+- **If the bracket is wider than 2 µs, the sample is dropped.** A wide bracket means an interrupt (often the kernel PPS interrupt itself) hit core 3 at the wrong moment. Dropping it keeps a bad sample from reaching chrony, and chrony only needs a few good samples per 16 s poll.
+- The sample goes to chrony through its `SOCK` refclock protocol as a pulse (no seconds numbering; chrony takes that from the system clock, which the NMEA source keeps within ±0.5 s).
+- It logs one line a minute: pulses sent, dropped, missed, and the mean bracket width.
+
+> **A bug worth knowing about.** The first version took the "last low" time *after* each read. When the PPS interrupt fired on core 3 just after a low read, that time was taken after the interrupt handler had finished, so the bracket *looked* narrow while the sample was ≈13 µs late (about 9 % of samples). Bracketing on both sides fixes this: any interruption anywhere in the bracket now widens it.
+
+Core 3 can't be made fully interrupt-free on a Pi 3: hardware interrupts still rotate onto it, which is why 10–25 % of pulses are dropped. The Raspberry Pi OS kernel is also built without `CONFIG_NO_HZ_FULL` and `CONFIG_RCU_NOCB_CPU`, so `nohz_full=` and `rcu_nocbs=` do nothing, and `irqaffinity=` can't move these interrupts.
+
+## Hardware
+
+- Raspberry Pi 3B, Raspberry Pi OS (bookworm, 64-bit), headless.
+- u-blox M8 GPS module with a PPS output (any NEO-M8 board with a TIMEPULSE pin).
+
+| GPS | Pi header |
+|---|---|
+| TX | GPIO15 / RXD, pin 10 |
+| RX | GPIO14 / TXD, pin 8 |
+| PPS (TIMEPULSE) | GPIO21, pin 40 |
+| VCC / GND | 3.3 V or 5 V as your module requires / GND |
+
+**Power supply matters more than anything in this repo.** An undersized supply gives "Undervoltage detected" events under load, and PPS jitter visibly worsens with each one. Use a 5.1 V ≥2.5 A supply with a short, thick cable. The dashboard counts under-voltage events per hour.
+
+Thermal: the Pi's crystal frequency follows the SoC temperature (this unit measured about +0.015 ppm/°C). Keeping the Pi in an enclosed box (with load kept steady) makes chrony's job easier, but watch the CPU temperature (the dashboard plots frequency against temperature).
+
+## Files
+
+```
+boot/config.txt.snippet        UART on PL011, disable-bt, pps-gpio on GPIO21 with pull-down
+boot/cmdline.txt.snippet       isolcpus=3
+chrony/chrony.conf             refclocks: NMEA (SHM 0), kernel PPS (backup), PPSP (ppspoll, prefer)
+gpsd/gpsd.default              /etc/default/gpsd: -n -G -s 115200
+ppspoll/ppspoll.c, Makefile    the poller
+systemd/ppspoll.service        runs ppspoll on core 3, restarts with chrony
+systemd/chrony.service.d/      override.conf: SCHED_FIFO 60, CPUAffinity=0-2; ramlog.conf
+systemd/gpsd.service.d/cpu.conf  CPUAffinity=0-2
+systemd/var-log-chrony.mount   chrony logs on a 96 MB tmpfs (no SD wear from 1 Hz refclock logs)
+logrotate/chrony               daily, keep 2 (fits the tmpfs)
+systemd/gpsd-watchdog.*, sbin/gpsd-watchdog   restart gpsd if chrony's NMEA reach drops to 0
+clockdash/                     the web dashboard (collector + page + lighttpd alias + install.sh)
+tools/pi-thermal-log*          optional 1-minute CSV logger of temperature/throttling/chrony state
+                               (stops itself after the epoch written in /var/lib/pi-thermal.stop, if present)
+tools/rc.local.snippet         'performance' CPU governor
+```
+
+## Installation
+
+Run on the Pi as root, from a clone of this repository. Check every file against your system before copying; nothing here was tested on anything except a Pi 3B with Raspberry Pi OS bookworm.
+
+1. **Packages**
+   ```sh
+   apt install chrony gpsd gpsd-clients pps-tools gcc make
+   systemctl disable --now hciuart
+   ```
+2. **Boot configuration.** Add `boot/config.txt.snippet` to `/boot/firmware/config.txt`, and append `isolcpus=3` to `/boot/firmware/cmdline.txt`. Reboot, then check `ppstest /dev/pps0` and that `cat /dev/serial0` shows GPS data.
+3. **GPS at 115200 baud.** At 9600 baud a full burst of NMEA sentences takes ≈0.8 s per second, and the serial timestamp gpsd reports moves around between restarts. Switch the receiver and save the setting in it:
+   ```sh
+   gpsctl -s 115200 /dev/serial0
+   ubxtool -P 15 -p SAVE      # use your receiver's protocol version
+   ```
+   Then copy `gpsd/gpsd.default` to `/etc/default/gpsd`. The `-s 115200` matters: after a restart, gpsd 3.22 stayed at 9600 instead of searching for the speed, and chrony lost NMEA.
+4. **CPU pinning and chrony.** Copy `systemd/chrony.service.d/*` and `systemd/gpsd.service.d/*` to `/etc/systemd/system/…`. Install `chrony/chrony.conf` and **change `allow`** to your subnet. Optionally install the tmpfs mount for chrony's logs (`var-log-chrony.mount`: set the uid/gid for `_chrony`, then `systemctl enable var-log-chrony.mount`) and `logrotate/chrony`.
+5. **ppspoll**
+   ```sh
+   cd ppspoll && make && make install
+   systemctl daemon-reload && systemctl restart chrony && systemctl enable --now ppspoll
+   journalctl -u ppspoll -f          # one line per minute
+   chronyc sources                    # PPSP should become '*'
+   ```
+   To evaluate it before trusting it, change `prefer` to `noselect` on the SOCK line and keep `prefer` on the kernel PPS line. Then compare both for a while (`chronyc sourcestats`, or the dashboard's "kernel PPS minus poller" chart).
+6. **Calibrate the two offsets for your own hardware** (see below).
+7. **Dashboard (optional)**
+   ```sh
+   apt install lighttpd
+   cd clockdash && sh install.sh     # then open http://<pi>/clock/
+   ```
+
+### Calibrating the offsets
+Both offsets in `chrony.conf` are specific to this hardware and setup. Don't copy them blindly.
+
+- **Kernel PPS delay** (`offset 8.9e-6` on the `PPS` line). Run both PPS sources for 10–30 min and take the median of the per-second difference. The dashboard's "Kernel PPS minus poller" panel shows the remaining error after the configured correction.
+- **NMEA delay** (`offset` on the `SHM 0` line). This depends on the receiver, the baud rate and the protocol gpsd puts the receiver in. gpsd switches a u-blox to binary UBX output at start; with UBX at 115200 the delay was 46 ms, and with NMEA at 9600 it was ≈100–600 ms depending on the restart. Average **at least an hour**: u-blox serial timing jitters by milliseconds.
+  - In `/var/log/chrony/refclocks.log`, column 8 is the *cooked* offset, which equals **raw + configured offset**. So **new offset = current offset − median(column 8)**.
+  - **Get the sign right.** Applying it backwards doubles the error. If chrony is then restarted, it may select NMEA briefly before the PPS sources have samples and **step the clock** by the error. That happened during development: a 114 ms step.
+
+## clockdash: the clock dashboard
+
+`clockdash/clockdash.py` is a standard-library-only Python collector, run as a sandboxed systemd service. Every 5 s it writes `/run/clockdash/status.json`, and every minute it adds to a 48 h history. `index.html` is a single static page served by lighttpd under `/clock/`. It shows:
+
+- Sync state, system offset, PPS jitter (poller and kernel), the poller's drop rate and read bracket, crystal frequency, satellites, NMEA offset, CPU temperature, under-voltage count, and the measured temperature coefficient (ppm/°C).
+- A sky plot and signal-strength bars for every satellite (GPS, GLONASS, BeiDou, QZSS, SBAS).
+- Per-pulse charts for the last 15 min: PPSP, kernel PPS, kernel minus poller for the same pulse, and NMEA.
+- History over 1, 6, 24 or 48 h: system offset, jitter of both PPS sources, poller drop %, kernel-minus-poller median, frequency, temperature, satellites used, NMEA median.
+- Stability factors: frequency against temperature (scatter with fitted slope), rate of temperature change, CPU use, under-voltage events per hour, core voltage, CPU clock.
+- chrony's sources and tracking, GPS receiver details, Pi health (throttle flags decoded), and a poller status card.
+- Light and dark themes. No external scripts, fonts or CDNs.
+
+Note that the page shows the receiver's position. If the Pi is reachable from outside your LAN, protect `/clock/` or remove that row.
+
+## Other things learned
+
+- **PPS pull-down.** Without `pull=down`, the PPS input picked up false edges on the falling side of the pulse (±45 ms errors).
+- **Keep gpsd running with `-n`**, and use a watchdog: if chrony's NMEA reach hits 0, gpsd is restarted.
+- **chronyd at `SCHED_FIFO`** with `CPUAffinity` set in a systemd drop-in, not with `taskset` in `rc.local`. A `taskset` done once at boot is lost the first time the service restarts.
+- **Log to RAM.** chrony's `refclocks` log at 1 Hz from three sources is about 25 MB/day. Putting `/var/log/chrony` on tmpfs with daily rotation saves the SD card.
+- **Keep the timing Pi light.** It runs headless with no desktop packages, booting to `multi-user.target`. Kernel-PPS jitter grew noticeably under heavy load (for example, an `apt upgrade`).
+- **Pi 4 and Pi 5:** not tested. On the Pi 4 the GPIO register layout used here is the same, so ppspoll should work. The Pi 5's GPIO sits on the RP1 chip behind PCIe, so ppspoll would need rewriting for it.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

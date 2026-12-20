@@ -1,0 +1,6 @@
+# Devices gpsd should collect to at boot time.
+# They need to be read/writeable, either by user gpsd or the group dialout.
+START_DAEMON="true"
+USBAUTO="true"
+DEVICES="/dev/serial0"
+GPSD_OPTIONS="-n -G -s 115200"

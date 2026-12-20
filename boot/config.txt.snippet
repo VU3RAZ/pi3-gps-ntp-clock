@@ -1,0 +1,10 @@
+# Add to /boot/firmware/config.txt (Raspberry Pi 3, Raspberry Pi OS bookworm)
+
+[all]
+# GPS on the full PL011 UART (/dev/ttyAMA0 = /dev/serial0); Bluetooth gets nothing.
+enable_uart=1
+dtoverlay=disable-bt
+
+# PPS on GPIO21 (header pin 40). pull=down is essential: without it the floating
+# line produced a second "edge" on the falling side and chrony saw +/-45 ms jumps.
+dtoverlay=pps-gpio,gpiopin=21,pull=down

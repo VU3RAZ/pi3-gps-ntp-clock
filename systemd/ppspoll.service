@@ -1,0 +1,15 @@
+[Unit]
+Description=PPS edge poller on isolated core 3 (feeds chrony SOCK refclock PPSP)
+After=chrony.service
+Requires=chrony.service
+PartOf=chrony.service
+
+[Service]
+ExecStart=/usr/local/sbin/ppspoll -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -m 2000
+CPUAffinity=3
+Restart=always
+RestartSec=5
+MemoryMax=16M
+
+[Install]
+WantedBy=multi-user.target

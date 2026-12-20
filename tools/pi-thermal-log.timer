@@ -1,0 +1,8 @@
+[Unit]
+Description=Log temperature and chrony every minute for 24h
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

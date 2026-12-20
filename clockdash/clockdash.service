@@ -1,0 +1,23 @@
+[Unit]
+Description=Clock dashboard collector (chrony + gpsd + PPS -> /run/clockdash)
+After=chrony.service gpsd.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/clockdash.py
+Restart=always
+RestartSec=10
+Nice=10
+RuntimeDirectory=clockdash
+RuntimeDirectoryMode=0755
+StateDirectory=clockdash
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=80M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=chrony logs in RAM (saves SD card writes)
+Before=chrony.service
+
+# tmpfs needs numeric ids: set uid/gid to the output of `id -u _chrony` / `id -g _chrony` on your Pi.
+[Mount]
+What=tmpfs
+Where=/var/log/chrony
+Type=tmpfs
+Options=size=96M,mode=0750,uid=113,gid=122,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target

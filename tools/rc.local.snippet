@@ -1,0 +1,4 @@
+# In /etc/rc.local, before "exit 0": fixed CPU clock, so latency does not depend on frequency scaling.
+for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+  echo performance > "$c"
+done

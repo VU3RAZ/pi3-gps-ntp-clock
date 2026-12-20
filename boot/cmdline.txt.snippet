@@ -1,0 +1,7 @@
+# Append to the single line in /boot/firmware/cmdline.txt (keep everything else as it is):
+
+isolcpus=3
+
+# Core 3 then runs only what is explicitly pinned to it (ppspoll).
+# Do not remove the console= / root=PARTUUID=... parts of your own cmdline.txt.
+# Note: irqaffinity= / nohz_full= / rcu_nocbs= do nothing useful here - see README.
