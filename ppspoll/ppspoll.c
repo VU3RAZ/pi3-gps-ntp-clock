@@ -1,21 +1,38 @@
 // ppspoll: timestamp the GPS PPS edge on a dedicated, isolated CPU core by polling the GPIO level
 // register directly (no interrupts), and feed the result to chrony through a SOCK refclock.
 //
-// Each second it sleeps until shortly before the expected edge, then busy-polls GPLEV0 until the
-// rising edge appears. The edge lies between the last "low" read and the first "high" read; the
-// edge is bracketed by the clock reads before the last low read and after the first high read; the
-// timestamp is the midpoint. If that interval is wider than --max-gap ns (the loop was interrupted
-// right at the edge), the sample is dropped instead of being sent.
+// Each second it sleeps until 0.5 ms before the expected edge, then busy-polls GPLEV0 until the rising
+// edge appears and for POST more iterations after it.
 //
-// Usage: ppspoll [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_gap_ns]
-//   defaults: -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -m 2000
+// Method 1 (default, "fit"): after every GPIO read it reads the ARM generic timer (cntvct_el0, 19.2 MHz)
+// into a ring buffer. A GPIO read costs a near-constant ~58 ns on a Pi 3, so before the edge the loop
+// is a metronome (~78 ns per iteration, counter steps 1,2,1,2...). A least-squares line through the
+// counter values of the PRE iterations before the edge gives each iteration's time to a few ns, well
+// below the 52 ns counter tick; it is extrapolated to the edge, which lies between iteration k-1 (low)
+// and k (high) and is timestamped at fit(k - 0.5): +/- half an iteration (~22 ns rms).
+// Only pre-edge points are fitted: after the edge the kernel's own PPS interrupt handler (on another
+// core) competes for the peripheral bus and slows the loop for ~40 us. The pulse is dropped if the
+// pre-edge line is bent (max residual > -m ns: something interrupted the loop) or if the edge
+// iteration itself took more than 3 counter ticks (the PPS interrupt landed on this core: ~12 us stall).
+// Counter -> CLOCK_REALTIME: clock_gettime() reads the same counter, so 48 readings of
+// [counter | clock_gettime | counter] fix the offset to ~1 ns, every second, just before the edge.
+// All time arithmetic is integer relative to a base: a double cannot hold epoch nanoseconds
+// (resolution 256 ns at 1.8e18).
+//
+// Method 0 ("bracket", -M 0, the previous version): one clock_gettime() between GPIO reads, the edge
+// bracketed by the clock reads before the last low and after the first high read (~260 ns), midpoint
+// taken; dropped if the bracket exceeds -m ns.
+//
+// Usage: ppspoll [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_ns] [-M 0|1] [-l pulses.csv]
+//   defaults: -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -M 1 -m 120 (method 0 default -m 2000)
 // chrony.conf:  refclock SOCK /run/chrony/ppspoll.sock refid PPSP poll 4 filter 16 precision 1e-7
 //
-// Build: gcc -O2 -Wall -Wextra -o ppspoll ppspoll.c
+// Build: gcc -O2 -Wall -Wextra -o ppspoll ppspoll.c       (aarch64 only)
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <math.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -40,6 +57,12 @@ struct sock_sample {           // chrony refclock_sock.c protocol
     int magic;
 };
 
+#define RING 512               // power of two, > PRE + POST
+#define PRE 128
+#define POST 16           // keep polling a little after the edge (not fitted)
+#define EDGE_MAX_TICKS 3
+#define NCAL 48
+
 static volatile sig_atomic_t running = 1;
 static void on_signal(int s) { (void) s; running = 0; }
 
@@ -47,6 +70,22 @@ static inline int64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t) ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+static inline uint64_t cnt(void) {
+    uint64_t v;
+    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v) :: "memory");
+    return v;
+}
+static inline uint64_t cnt_freq(void) {
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
+    return v;
+}
+// GPIO level read that has completed before the next counter read
+static inline uint32_t gpio_read(volatile uint32_t *lev) {
+    uint32_t v = *lev;
+    __asm__ volatile("dsb ld" ::: "memory");
+    return v;
 }
 
 static int sock_open(const char *path) {
@@ -58,21 +97,77 @@ static int sock_open(const char *path) {
     return fd;
 }
 
+// Counter -> CLOCK_REALTIME: realtime(c) = tref + K + (c - cref) * tick_ns   (K small, in ns).
+// clock_gettime() converts the counter value it read internally, which lies in [a, b] for each
+// [a = cnt | t = clock_gettime | b = cnt] reading. The true K is the one value consistent with every
+// reading; candidates come from each reading's endpoints. Returns 0 on success.
+static int calibrate(double tick_ns, uint64_t *cref, int64_t *tref, double *K, int *agree) {
+    uint64_t a[NCAL], b[NCAL];
+    int64_t t[NCAL];
+    for (int i = 0; i < NCAL; i++) { a[i] = cnt(); t[i] = now_ns(); b[i] = cnt(); }
+    uint64_t c0 = a[0];
+    int64_t t0 = t[0];
+    int best_n = 0;
+    double best_k = 0;
+    for (int j = 0; j < NCAL; j++) {
+        if (b[j] - a[j] > 1) continue;
+        for (uint64_t cj = a[j]; cj <= b[j]; cj++) {
+            double kc = (double) (t[j] - t0) - (double) (cj - c0) * tick_ns;
+            int n = 0;
+            double ksum = 0;
+            for (int i = 0; i < NCAL; i++) {
+                if (b[i] - a[i] > 2) continue;
+                for (uint64_t ci = a[i]; ci <= b[i]; ci++) {
+                    double ki = (double) (t[i] - t0) - (double) (ci - c0) * tick_ns;
+                    if (fabs(ki - kc) <= 2.0) { n++; ksum += ki; break; }
+                }
+            }
+            if (n > best_n) { best_n = n; best_k = ksum / n; }
+        }
+    }
+    *agree = best_n;
+    if (best_n < NCAL * 3 / 4) return -1;
+    *cref = c0;
+    *tref = t0;
+    *K = best_k;
+    return 0;
+}
+
+static int send_pulse(int *sfd, const char *sock_path, int64_t edge) {
+    if (*sfd < 0) *sfd = sock_open(sock_path);
+    struct sock_sample s = {0};
+    s.tv.tv_sec = edge / 1000000000LL;
+    s.tv.tv_usec = (edge % 1000000000LL) / 1000;
+    s.offset = (edge % 1000000000LL) * 1e-9;   // fraction of the second at the pulse (like the kernel PPS driver)
+    s.pulse = 1;
+    s.magic = SOCK_MAGIC;
+    if (*sfd < 0 || send(*sfd, &s, sizeof s, 0) != (ssize_t) sizeof s) {
+        if (*sfd >= 0) { close(*sfd); *sfd = -1; }
+        return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    int cpu = 3, pin = 21, window_us = 500, max_gap = 2000;
-    const char *sock_path = "/run/chrony/ppspoll.sock";
+    int cpu = 3, pin = 21, window_us = 500, max_ns = -1, method = 1;
+    const char *sock_path = "/run/chrony/ppspoll.sock", *log_path = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "c:g:s:w:m:")) != -1) {
+    while ((opt = getopt(argc, argv, "c:g:s:w:m:M:l:")) != -1) {
         switch (opt) {
         case 'c': cpu = atoi(optarg); break;
         case 'g': pin = atoi(optarg); break;
         case 's': sock_path = optarg; break;
         case 'w': window_us = atoi(optarg); break;
-        case 'm': max_gap = atoi(optarg); break;
-        default: fprintf(stderr, "usage: %s [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_gap_ns]\n", argv[0]); return 2;
+        case 'm': max_ns = atoi(optarg); break;
+        case 'M': method = atoi(optarg); break;
+        case 'l': log_path = optarg; break;
+        default:
+            fprintf(stderr, "usage: %s [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_ns] [-M 0|1] [-l pulses.csv]\n", argv[0]);
+            return 2;
         }
     }
     if (pin < 0 || pin > 31) { fprintf(stderr, "gpio must be 0-31 (bank 0)\n"); return 2; }
+    if (max_ns < 0) max_ns = method ? 120 : 2000;
 
     cpu_set_t set;
     CPU_ZERO(&set);
@@ -90,17 +185,27 @@ int main(int argc, char **argv) {
     if (gpio == MAP_FAILED) { perror("mmap"); return 1; }
     volatile uint32_t *gplev0 = gpio + 0x34 / 4;
     const uint32_t mask = 1u << pin;
+    const double tick_ns = 1e9 / (double) cnt_freq();
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     setvbuf(stdout, NULL, _IOLBF, 0);
+    FILE *lf = NULL;
+    if (log_path) {
+        lf = fopen(log_path, "a");
+        if (!lf) perror(log_path);
+        else if (ftell(lf) == 0) fprintf(lf, "edge_ns,sent,period_ns,max_resid_ns,cal_agree\n");
+    }
 
+    static uint64_t ring[RING];
     int sfd = -1;
     int64_t expected = 0;          // expected next edge (ns, CLOCK_REALTIME); 0 = acquiring
-    long n_sent = 0, n_gap = 0, n_miss = 0, n_nosock = 0;
-    double gap_sum = 0;
+    long n_sent = 0, n_drop = 0, n_miss = 0, n_nosock = 0, n_calfail = 0, n_stall = 0;
+    double width_sum = 0, resid_sum = 0;
     int64_t stat_t = now_ns();
-    printf("ppspoll: cpu %d gpio %d socket %s window ±%d us max-gap %d ns\n", cpu, pin, sock_path, window_us, max_gap);
+    printf("ppspoll: method %s, cpu %d gpio %d socket %s window ±%d us, drop limit %d ns, counter %.3f ns/tick%s%s\n",
+           method ? "fit" : "bracket", cpu, pin, sock_path, window_us, max_ns, tick_ns,
+           lf ? ", pulse log " : "", lf ? log_path : "");
 
     while (running) {
         int64_t deadline;
@@ -114,57 +219,116 @@ int main(int argc, char **argv) {
         }
         // Find a low level first (the pulse is ~100 ms wide; if we wake inside it, wait for it to end).
         int64_t t = now_ns();
-        while (running && (*gplev0 & mask) && t < deadline) t = now_ns();
-        // One clock read between consecutive GPIO reads: t_prev2 < read[k-1] < t_prev1 < read[k] < tr.
-        // If read[k-1] was low and read[k] is high, the edge lies in [t_prev2, tr]. Bracketing with the
-        // clock reads on BOTH sides means any interruption anywhere in between (including the kernel PPS
-        // interrupt that the edge itself triggers) widens the gap and the sample is rejected.
-        int64_t t_prev1 = now_ns(), t_prev2 = t_prev1;
-        int found = 0;
-        while (running && t_prev1 < deadline) {
-            uint32_t v = *gplev0;
-            int64_t tr = now_ns();
-            if (v & mask) {
-                int64_t gap = tr - t_prev2;
-                int64_t edge = t_prev2 + gap / 2;
-                found = 1;
-                if (gap > max_gap) {
-                    n_gap++;
-                } else {
-                    if (sfd < 0) sfd = sock_open(sock_path);
-                    struct sock_sample s = {0};
-                    s.tv.tv_sec = edge / 1000000000LL;
-                    s.tv.tv_usec = (edge % 1000000000LL) / 1000;
-                    s.offset = (edge % 1000000000LL) * 1e-9;   // fraction of the second at the pulse (like the kernel PPS driver)
-                    s.pulse = 1;
-                    s.magic = SOCK_MAGIC;
-                    if (sfd < 0 || send(sfd, &s, sizeof s, 0) != (ssize_t) sizeof s) {
-                        n_nosock++;
-                        if (sfd >= 0) { close(sfd); sfd = -1; }
+        while (running && (gpio_read(gplev0) & mask) && t < deadline) t = now_ns();
+        int found = 0, sent = 0;
+        int64_t edge = 0;
+        double width = 0, resid = 0;
+        int agree = 0;
+
+        if (method == 1) {
+            uint64_t cref;
+            int64_t tref;
+            double K;
+            if (calibrate(tick_ns, &cref, &tref, &K, &agree) < 0) {
+                n_calfail++;
+                expected = 0;
+                continue;
+            }
+            uint64_t dl_cnt = cref + (uint64_t) (((double) (deadline - tref) - K) / tick_ns);
+            uint32_t i = 0, k = 0;
+            int have_low = 0;
+            while (running) {
+                uint32_t v = gpio_read(gplev0);
+                uint64_t c = cnt();
+                ring[i & (RING - 1)] = c;
+                if (!found) {
+                    if (v & mask) {
+                        if (have_low) { found = 1; k = i; }
                     } else {
-                        n_sent++;
-                        gap_sum += gap;
+                        have_low = 1;
                     }
+                    if (!found && c >= dl_cnt) break;
+                } else if (i - k >= POST) {
+                    break;
+                }
+                i++;
+            }
+            if (found && k >= 32) {
+                // least-squares line through counter vs iteration index, iterations [k-PRE, k-1]
+                uint32_t j0 = k >= PRE ? k - PRE : 0;
+                uint64_t ck1 = ring[(k - 1) & (RING - 1)];
+                double n = k - j0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+                for (uint32_t j = j0; j < k; j++) {
+                    double x = (double) j - k, y = (double) (int64_t) (ring[j & (RING - 1)] - ck1);
+                    sx += x; sy += y; sxx += x * x; sxy += x * y;
+                }
+                double b = (n * sxy - sx * sy) / (n * sxx - sx * sx), a = (sy - b * sx) / n;   // y(x) = a + b x, x = j - k
+                double mr = 0;
+                for (uint32_t j = j0; j < k; j++) {
+                    double x = (double) j - k, y = (double) (int64_t) (ring[j & (RING - 1)] - ck1);
+                    double r = fabs(y - (a + b * x));
+                    if (r > mr) mr = r;
+                }
+                uint64_t edge_step = ring[k & (RING - 1)] - ck1;   // counter ticks taken by the edge iteration
+                width = b * tick_ns;                  // one iteration = the interval the edge lies in
+                resid = mr * tick_ns;
+                double edge_ticks = (double) (int64_t) (ck1 - cref) + a - 0.5 * b;   // fit at x = -0.5
+                edge = tref + (int64_t) llround(K + edge_ticks * tick_ns);
+                if (resid <= max_ns && edge_step <= EDGE_MAX_TICKS && width > 20 && width < 400) {
+                    if (send_pulse(&sfd, sock_path, edge) == 0) { n_sent++; sent = 1; width_sum += width; resid_sum += resid; }
+                    else n_nosock++;
+                } else {
+                    n_drop++;
+                    if (edge_step > EDGE_MAX_TICKS) n_stall++;
                 }
                 expected = edge + 1000000000LL;
-                break;
+            } else if (found) {
+                found = 0;                            // edge too soon after waking to fit: treat as missed
             }
-            t_prev2 = t_prev1;
-            t_prev1 = tr;
+        } else {
+            // method 0: clock read between consecutive GPIO reads, edge bracketed on both sides
+            int64_t t_prev1 = now_ns(), t_prev2 = t_prev1;
+            while (running && t_prev1 < deadline) {
+                uint32_t v = gpio_read(gplev0);
+                int64_t tr = now_ns();
+                if (v & mask) {
+                    int64_t gap = tr - t_prev2;
+                    edge = t_prev2 + gap / 2;
+                    width = gap;
+                    found = 1;
+                    if (gap <= max_ns) {
+                        if (send_pulse(&sfd, sock_path, edge) == 0) { n_sent++; sent = 1; width_sum += gap; }
+                        else n_nosock++;
+                    } else {
+                        n_drop++;
+                    }
+                    expected = edge + 1000000000LL;
+                    break;
+                }
+                t_prev2 = t_prev1;
+                t_prev1 = tr;
+            }
         }
+        if (found && lf) fprintf(lf, "%lld,%d,%.1f,%.1f,%d\n", (long long) edge, sent, width, resid, agree);
         if (!found && running) {
             n_miss++;
             expected = 0;                            // re-acquire
         }
         int64_t tn = now_ns();
         if (tn - stat_t >= 60000000000LL) {
-            printf("ppspoll: last 60 s: sent %ld, dropped (gap>%d ns) %ld, missed %ld, socket errors %ld, mean gap %.0f ns\n",
-                   n_sent, max_gap, n_gap, n_miss, n_nosock, n_sent ? gap_sum / n_sent : 0.0);
-            n_sent = n_gap = n_miss = n_nosock = 0;
-            gap_sum = 0;
+            // first part kept compatible with clockdash's parser: "mean gap" = mean width of the interval
+            // the edge is known to lie in (method 1: one loop iteration; method 0: the clock bracket)
+            printf("ppspoll: last 60 s: sent %ld, dropped (gap>%d ns) %ld, missed %ld, socket errors %ld, mean gap %.0f ns, "
+                   "method %s, mean fit residual %.0f ns, edge stalls %ld, calibration failures %ld\n",
+                   n_sent, max_ns, n_drop, n_miss, n_nosock, n_sent ? width_sum / n_sent : 0.0,
+                   method ? "fit" : "bracket", n_sent ? resid_sum / n_sent : 0.0, n_stall, n_calfail);
+            if (lf) fflush(lf);
+            n_sent = n_drop = n_miss = n_nosock = n_calfail = n_stall = 0;
+            width_sum = resid_sum = 0;
             stat_t = tn;
         }
     }
+    if (lf) fclose(lf);
     printf("ppspoll: exiting\n");
     return 0;
 }

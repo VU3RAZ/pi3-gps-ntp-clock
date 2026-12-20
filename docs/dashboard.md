@@ -34,7 +34,7 @@ chrony's **RMS offset** is shown but deliberately not graded. It is a slowly dec
 - **Per-pulse charts (last 15 min):** PPSP, kernel PPS, kernel minus poller (same pulse), and NMEA. Outliers are clipped to the chart edge and counted in the subtitle.
 - **History (1 / 6 / 24 / 48 h):** system offset, PPSP jitter, kernel PPS jitter, poller drop %, kernel-minus-poller median, crystal frequency, temperature, satellites used, NMEA median.
 - **Stability factors:** frequency against temperature (scatter with least-squares slope), temperature rate of change per 10 min, CPU use, under-voltage events per hour, core voltage, CPU clock.
-- **Tables:** chrony sources (reach in octal), tracking, PPS poller (state, allowed CPUs, other tasks on core 3, CPU use, counters, read bracket), GPS receiver, Pi health (throttle flags decoded).
+- **Tables:** chrony sources (reach in octal), tracking, PPS poller (state, allowed CPUs, other tasks on core 3, CPU use, counters, edge interval), GPS receiver, Pi health (throttle flags decoded).
 
 ## Privacy
 

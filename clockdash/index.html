@@ -145,7 +145,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px
     <div class="card"><h2>System clock offset from PPS</h2><div class="sub">chrony's estimate of the system clock error</div><div class="chart" id="h_offset"></div></div>
     <div class="card"><h2>PPSP (poller) jitter</h2><div class="sub">standard deviation of each minute's poller samples</div><div class="chart" id="h_ppspsd"></div></div>
     <div class="card"><h2>Kernel PPS jitter</h2><div class="sub">standard deviation of each minute's interrupt-timestamped samples</div><div class="chart" id="h_ppssd"></div></div>
-    <div class="card"><h2>Poller: edges dropped</h2><div class="sub">% of pulses rejected each minute (an interrupt hit core 3 inside the read bracket)</div><div class="chart" id="h_ppspdrop"></div></div>
+    <div class="card"><h2>Poller: edges dropped</h2><div class="sub">% of pulses rejected each minute (an interrupt disturbed the poll loop at the edge)</div><div class="chart" id="h_ppspdrop"></div></div>
     <div class="card"><h2>Kernel PPS minus poller</h2><div class="sub">median per minute — residual interrupt delay after the configured 8.9 µs correction</div><div class="chart" id="h_kmp"></div></div>
     <div class="card"><h2>Crystal frequency error</h2><div class="sub">ppm, negative = Pi's crystal runs slow</div><div class="chart" id="h_freq"></div></div>
     <div class="card"><h2>CPU temperature</h2><div class="sub">°C (frequency follows temperature)</div><div class="chart" id="h_temp"></div></div>
@@ -174,7 +174,7 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px
     <div class="card">
       <h2>PPS poller (core 3)</h2>
       <div class="kv" id="pollkv"></div>
-      <div class="sub" style="margin-top:6px">Busy-polls GPIO 21 for ±0.5 ms around each expected pulse. The edge is bracketed by clock reads on both sides; a bracket wider than the limit means an interrupt hit core 3, so the pulse is dropped instead of sent to chrony.</div>
+      <div class="sub" style="margin-top:6px">Busy-polls GPIO 21 from 0.5 ms before each expected pulse, reading the ARM timer after every pin read. A straight-line fit through the 128 iterations before the edge times it to within one loop iteration (the edge interval); a bent line or a stalled edge iteration means an interrupt hit core 3, so the pulse is dropped instead of sent to chrony.</div>
     </div>
     <div class="card">
       <h2>chrony tracking</h2>
@@ -495,7 +495,7 @@ function render() {
   tiles.appendChild(tile("PPS jitter (1 min)", q1 ? fmtSec(q1.sd) : "—", (q1 ? `poller · ${q1.n} pulses` : "no poller samples") + (p1 ? ` · kernel ${fmtSec(p1.sd)}` : ""),
     grade(q1 ? q1.sd : (p1 ? p1.sd : null), [200e-9, 1e-6, 5e-6], "std dev of the selected PPS source: good ≤ 200 ns · fair ≤ 1 µs · poor ≤ 5 µs")));
   tiles.appendChild(tile("PPS poller", !pol.running ? "✕ stopped" : pol.drop_pct != null ? pol.drop_pct + " % dropped" : "✓ running",
-    pol.running ? `${pol.window_min ?? 0} min · read gap ${pol.mean_gap_ns ?? "—"} ns · core ${pol.cpus_allowed ?? "?"}${(pol.others_on_core3 || []).length ? " · ⚠ shared" : " · ✓ alone"}` : "chrony falls back to kernel PPS",
+    pol.running ? `${pol.window_min ?? 0} min · edge interval ${pol.mean_gap_ns ?? "—"} ns · core ${pol.cpus_allowed ?? "?"}${(pol.others_on_core3 || []).length ? " · ⚠ shared" : " · ✓ alone"}` : "chrony falls back to kernel PPS",
     !pol.running ? ["critical", "ppspoll not running"] : (pol.others_on_core3 || []).length ? ["serious", "other tasks share core 3: " + pol.others_on_core3.join(", ")] :
     grade(pol.drop_pct != null ? pol.drop_pct + (pol.missed ? 100 * pol.missed / Math.max(1, pol.sent + pol.dropped + pol.missed) : 0) : null, [30, 50, 80], "pulses dropped or missed: good ≤ 30 % · fair ≤ 50 % · poor ≤ 80 %")));
   tiles.appendChild(tile("Crystal frequency", tr.freq_ppm != null ? tr.freq_ppm.toFixed(3) + " ppm" : "—", "skew " + (tr.skew_ppm ?? "—") + " ppm",
@@ -543,7 +543,7 @@ function render() {
     ["CPU use", pol.cpu_pct != null ? pol.cpu_pct + " %" : "—"],
     ["Last minute", pol.last ? `${pol.last.sent} sent · ${pol.last.dropped} dropped · ${pol.last.missed} missed` : "—"],
     [`Last ${pol.window_min ?? 0} min`, pol.sent != null ? `${pol.sent} sent · ${pol.dropped} dropped (${pol.drop_pct} %) · ${pol.missed} missed` : "—"],
-    ["Mean read bracket", pol.mean_gap_ns != null ? pol.mean_gap_ns + " ns" : "—"], ["Drop limit", pol.max_gap_ns != null ? pol.max_gap_ns + " ns" : "—"],
+    ["Mean edge interval", pol.mean_gap_ns != null ? pol.mean_gap_ns + " ns" : "—"], ["Drop limit", pol.max_gap_ns != null ? pol.max_gap_ns + " ns" : "—"],
     ["Socket errors", pm.length ? String(pm.reduce((a, r) => a + r.sockerr, 0)) : "—"]]);
   const nm = (s.nmea || {}).samples || [], n15 = (s.nmea || {}).stats_15min;
   $("nmeasub").textContent = n15 ? `last 15 min · median ${fmtSec(n15.median)} · sd ${fmtSec(n15.sd)} (u-blox serial-timing jitter)` : "";

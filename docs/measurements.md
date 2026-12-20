@@ -62,6 +62,34 @@ Poller per minute, typically: 44–47 sent, 13–17 dropped, 0 missed, mean brac
 
 Kernel minus poller for the same pulse, median: **+8.9 µs** (5th–95th percentile about 7.6 … 10.1 µs). That is the interrupt path's delay. It's compensated with `offset 8.9e-6` on the kernel PPS line, which keeps the kernel PPS usable as a backup.
 
+### v3: timer-counter fit
+**Cost of each operation** on a Pi 3B (`ppspoll/bench/bracketbench.c`, 200,000 runs, core 2):
+
+| Operation | Median |
+|---|---|
+| GPIO level read (`GPLEV0` over the peripheral bus) | **57.7 ns**, very consistent |
+| `clock_gettime(CLOCK_REALTIME)` | 52–104 ns |
+| `cntvct_el0` read | under one tick (the counter ticks every 52.08 ns) |
+| v2 bracket: 2 × (GPIO read + `clock_gettime`) | 260 ns |
+| 2 × (GPIO read + `dsb ld` + counter read) | 156 ns (3 ticks) |
+
+**Timing around real edges** (`edgedump.c`, the loop alone on core 3):
+- Before the edge: counter steps alternate 1, 2, 1, 2 ticks, i.e. ≈78 ns per iteration. A perfect metronome.
+- **At the edge, in 2 of 3 pulses, one iteration stalled for ≈12.4 µs** (234–241 ticks): the kernel PPS interrupt landing on core 3.
+- **For ≈40 µs after the edge,** iterations slow to 3–5 ticks: the kernel PPS handler on another core contends for the peripheral bus.
+- Conclusion: fit only before the edge, and reject pulses whose edge iteration stalled.
+
+**Counter-to-clock calibration** (`caltest.c`): with integer arithmetic, `(t − t0) − (c − c0) × 52.083 ns` agrees across all 48 readings to ±0.5 ns (the 1 ns resolution of `clock_gettime`). The first attempt computed this in `double` on epoch nanoseconds. That is quantised to 256 ns, and gave 22 calibration failures a minute.
+
+**First minute of v3:** 0 calibration failures (45 of 48 readings agreeing on average), mean edge interval **83 ns** (v2: ≈260 ns), mean fit residual 35 ns. Sent 35 of 61: 18 dropped for edge stalls, 8 for bent lines.
+
+**Per-pulse noise against v2** (standard deviation of pulse-to-pulse differences ÷ √2, which cancels slow system-clock wander):
+
+| | per-pulse noise, robust (IQR/1.349) | per-pulse noise, std dev | chrony `sourcestats` std dev |
+|---|---|---|---|
+| v2 (bracket), 16 min | 56.8 ns | 68.8 ns | 74 ns |
+| v3 (fit), 20 min | *measurement running at the time of this commit* | | |
+
 ## 4. NMEA offset at 115200 baud
 
 | gpsd mode | Raw NMEA median (relative to PPS) | `offset` used |
@@ -93,3 +121,5 @@ In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the
 | 9 | PPSP set to `prefer`; kernel PPS demoted to backup with `offset 8.9e-6` |
 | 10 | NMEA offset re-measured for UBX at 115200: 0.046 (an hour's refinement then running) |
 | 11 | Dashboard: poller panels and performance-coloured status tiles |
+| 12 | u-blox UBX-TIM-TP (sawtooth `qErr`) enabled and saved. Measured sawtooth: ±10.4 ns, 6.2 ns rms (48 MHz receiver clock). Too small to matter next to v2's ≈75 ns per-pulse noise, so not applied yet |
+| 13 | ppspoll v3: timer-counter fit, pre-edge only, edge-stall rejection, integer-only calibration |

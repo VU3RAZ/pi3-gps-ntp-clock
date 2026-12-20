@@ -5,7 +5,9 @@ Requires=chrony.service
 PartOf=chrony.service
 
 [Service]
-ExecStart=/usr/local/sbin/ppspoll -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -m 2000
+ExecStart=/usr/local/sbin/ppspoll -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -M 1 -m 120 -l /run/ppspoll/pulses.csv
+RuntimeDirectory=ppspoll
+RuntimeDirectoryPreserve=restart
 CPUAffinity=3
 Restart=always
 RestartSec=5

@@ -1,7 +1,7 @@
 CFLAGS ?= -O2 -Wall -Wextra
 
 ppspoll: ppspoll.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -o $@ $< -lm
 
 install: ppspoll
 	install -m 0755 ppspoll /usr/local/sbin/ppspoll

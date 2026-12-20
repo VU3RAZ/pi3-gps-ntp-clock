@@ -17,9 +17,10 @@ Further documentation:
 
 | | Kernel PPS (`pps-gpio` interrupt) | **ppspoll (core 3 poller)** |
 |---|---|---|
-| chrony filtered spread (`sourcestats` std dev) | 300 ns – 1.5 µs | **19 – 51 ns** once preferred (up to 140 ns while not preferred) |
+| chrony filtered spread (`sourcestats` std dev) | 300 ns – 1.5 µs | **19 – 74 ns** with v2 once preferred (v3: see docs/measurements.md) |
 | raw samples, 5th–95th percentile width | 4 – 6 µs | **≈1.3 µs** |
-| systematic delay vs the actual edge | **≈ +8.9 µs (late)** | ≈ +0.13 µs (half the read bracket) |
+| uncertainty of each pulse's timestamp | interrupt latency, µs | v2: ≈260 ns bracket · **v3: ≈83 ns** (one loop iteration) |
+| systematic delay vs the actual edge | **≈ +8.9 µs (late)** | tens of ns (GPIO read latency) |
 | samples discarded as unreliable | none (it can't tell) | 10–25 % (it can tell) |
 | CPU cost | — | ≈0.1–0.7 % of one core |
 
@@ -36,15 +37,21 @@ On a Pi 3, a GPIO edge goes first to the GPIO block, then to the VideoCore inter
 
 ### What ppspoll does instead
 - Core 3 is removed from the scheduler (`isolcpus=3`). chronyd and gpsd are pinned to cores 0–2, so **ppspoll is the only user task on core 3**. It runs at `SCHED_FIFO` priority 70 with its memory locked.
-- Each second it sleeps until **0.5 ms before the expected edge**, then busy-polls the GPIO level register (`GPLEV0` via `/dev/gpiomem`). It reads the clock between consecutive pin reads.
-- **The edge is bracketed by clock reads on both sides.** If read *k−1* saw low and read *k* saw high, the edge lies between the clock read before *k−1* and the clock read after *k*. The timestamp is the midpoint; the bracket is typically ≈270 ns.
-- **If the bracket is wider than 2 µs, the sample is dropped.** A wide bracket means an interrupt (often the kernel PPS interrupt itself) hit core 3 at the wrong moment. Dropping it keeps a bad sample from reaching chrony, and chrony only needs a few good samples per 16 s poll.
+- Each second it sleeps until **0.5 ms before the expected edge**, then busy-polls the GPIO level register (`GPLEV0` via `/dev/gpiomem`).
+- **v3 (current, `-M 1`, "fit").** After every pin read it reads the ARM generic timer directly (`cntvct_el0`, 19.2 MHz, 52 ns per tick) into a ring buffer.
+  - A GPIO read on a Pi 3 takes a nearly constant 57.7 ns, so before the edge the loop runs like a metronome: ≈78–83 ns per iteration, counter steps 1, 2, 1, 2…
+  - A **least-squares line through the 128 iterations before the edge** places each iteration in time to a few ns, finer than the counter tick. The edge lies between iteration *k−1* (low) and *k* (high), and is timestamped at the line's value for *k − ½*. Uncertainty: half an iteration, ≈22 ns rms per pulse.
+  - **Only pre-edge points are fitted.** After the edge, the kernel's own PPS interrupt handler (on another core) competes for the peripheral bus and slows the loop for ≈40 µs.
+  - **A pulse is dropped** if the pre-edge line is bent (residual > 120 ns: something interrupted the loop), or if the edge iteration itself took more than 3 ticks. The second case is the kernel PPS interrupt landing on core 3, which stalls the loop for ≈12 µs right at the edge.
+  - **Counter to system time:** `clock_gettime()` reads the same counter, so 48 readings of `counter | clock_gettime | counter` taken just before each edge fix the conversion to ≈1 ns. All of this arithmetic is integer, relative to a base: a `double` can't hold epoch nanoseconds (its resolution at 1.8×10¹⁸ is 256 ns), which was a bug in the first v3 attempt.
+- **v2 (`-M 0`, "bracket").** One `clock_gettime()` between pin reads. The edge is bracketed by the clock reads before the last low read and after the first high read (≈260 ns); the timestamp is the midpoint. Dropped if the bracket exceeds 2 µs.
 - The sample goes to chrony through its `SOCK` refclock protocol as a pulse (no seconds numbering; chrony takes that from the system clock, which the NMEA source keeps within ±0.5 s).
-- It logs one line a minute: pulses sent, dropped, missed, and the mean bracket width.
+- It logs one line a minute: sent / dropped / missed, mean edge interval, mean fit residual, edge stalls, calibration failures. `-l file.csv` also logs every pulse.
+- `ppspoll/bench/` holds the three measurement tools behind this design: `bracketbench.c` (cost of each operation), `edgedump.c` (per-iteration timing around real edges), `caltest.c` (counter-to-clock consistency).
 
-> **A bug worth knowing about.** The first version took the "last low" time *after* each read. When the PPS interrupt fired on core 3 just after a low read, that time was taken after the interrupt handler had finished, so the bracket *looked* narrow while the sample was ≈13 µs late (about 9 % of samples). Bracketing on both sides fixes this: any interruption anywhere in the bracket now widens it.
+> **A bug worth knowing about (v1).** The first version took the "last low" time *after* each read. When the PPS interrupt fired on core 3 just after a low read, that time was taken after the interrupt handler had finished, so the bracket *looked* narrow while the sample was ≈13 µs late (about 9 % of samples). v2 fixed this by bracketing on both sides.
 
-Core 3 can't be made fully interrupt-free on a Pi 3: hardware interrupts still rotate onto it, which is why 10–25 % of pulses are dropped. The Raspberry Pi OS kernel is also built without `CONFIG_NO_HZ_FULL` and `CONFIG_RCU_NOCB_CPU`, so `nohz_full=` and `rcu_nocbs=` do nothing, and `irqaffinity=` can't move these interrupts.
+Core 3 can't be made fully interrupt-free on a Pi 3: hardware interrupts still rotate onto it, which is why some pulses are dropped (v2: 10–25 %; v3, which is stricter: ≈40 %, about 30 % of them stalls from the kernel PPS interrupt itself). The Raspberry Pi OS kernel is also built without `CONFIG_NO_HZ_FULL` and `CONFIG_RCU_NOCB_CPU`, so `nohz_full=` and `rcu_nocbs=` do nothing, and `irqaffinity=` can't move these interrupts.
 
 ## Hardware
 
@@ -69,7 +76,8 @@ boot/config.txt.snippet        UART on PL011, disable-bt, pps-gpio on GPIO21 wit
 boot/cmdline.txt.snippet       isolcpus=3
 chrony/chrony.conf             refclocks: NMEA (SHM 0), kernel PPS (backup), PPSP (ppspoll, prefer)
 gpsd/gpsd.default              /etc/default/gpsd: -n -G -s 115200
-ppspoll/ppspoll.c, Makefile    the poller
+ppspoll/ppspoll.c, Makefile    the poller (v3 fit method; v2 bracket method with -M 0)
+ppspoll/bench/                 measurement tools used to design it
 systemd/ppspoll.service        runs ppspoll on core 3, restarts with chrony
 systemd/chrony.service.d/      override.conf: SCHED_FIFO 60, CPUAffinity=0-2; ramlog.conf
 systemd/gpsd.service.d/cpu.conf  CPUAffinity=0-2
@@ -126,7 +134,7 @@ Both offsets in `chrony.conf` are specific to this hardware and setup. Don't cop
 
 `clockdash/clockdash.py` is a standard-library-only Python collector, run as a sandboxed systemd service. Every 5 s it writes `/run/clockdash/status.json`, and every minute it adds to a 48 h history. `index.html` is a single static page served by lighttpd under `/clock/`. It shows:
 
-- Status tiles coloured by performance (good / fair / poor / bad, each with an icon and a word; thresholds on hover): sync state, system offset, PPS jitter (poller and kernel), the poller's drop rate and read bracket, crystal frequency, satellites, NMEA offset, CPU temperature, under-voltage count, and the measured temperature coefficient (ppm/°C).
+- Status tiles coloured by performance (good / fair / poor / bad, each with an icon and a word; thresholds on hover): sync state, system offset, PPS jitter (poller and kernel), the poller's drop rate and edge interval, crystal frequency, satellites, NMEA offset, CPU temperature, under-voltage count, and the measured temperature coefficient (ppm/°C).
 - A sky plot and signal-strength bars for every satellite (GPS, GLONASS, BeiDou, QZSS, SBAS).
 - Per-pulse charts for the last 15 min: PPSP, kernel PPS, kernel minus poller for the same pulse, and NMEA.
 - History over 1, 6, 24 or 48 h: system offset, jitter of both PPS sources, poller drop %, kernel-minus-poller median, frequency, temperature, satellites used, NMEA median.
