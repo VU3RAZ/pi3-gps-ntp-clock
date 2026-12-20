@@ -9,11 +9,15 @@ Also included:
 - fixes for several traps found along the way;
 - **clockdash**, a small dependency-free web dashboard for the clock.
 
+Further documentation:
+- [docs/measurements.md](docs/measurements.md): every measurement behind these numbers, how it was taken, and a change log including mistakes.
+- [docs/dashboard.md](docs/dashboard.md): the dashboard's panels, data files and the thresholds behind its status colours.
+
 ## Results (same Pi, same GPS, same hour)
 
 | | Kernel PPS (`pps-gpio` interrupt) | **ppspoll (core 3 poller)** |
 |---|---|---|
-| chrony filtered spread (`sourcestats` std dev) | 300 ns – 1.5 µs | **19 – 140 ns** |
+| chrony filtered spread (`sourcestats` std dev) | 300 ns – 1.5 µs | **19 – 51 ns** once preferred (up to 140 ns while not preferred) |
 | raw samples, 5th–95th percentile width | 4 – 6 µs | **≈1.3 µs** |
 | systematic delay vs the actual edge | **≈ +8.9 µs (late)** | ≈ +0.13 µs (half the read bracket) |
 | samples discarded as unreliable | none (it can't tell) | 10–25 % (it can tell) |

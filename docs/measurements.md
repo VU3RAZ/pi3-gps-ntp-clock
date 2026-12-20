@@ -1,0 +1,95 @@
+# Measurements and change log
+
+These are the measurements behind the numbers in the README, from one Raspberry Pi 3B with a u-blox M8 (firmware 2.01, protocol 15), Raspberry Pi OS bookworm, kernel 6.12 and chrony 4.3, in December 2026. The Pi also streams a USB SDR, so the USB interrupt load is realistic rather than idle.
+
+## How the numbers were taken
+
+- **chrony's filtered spread:** the `Std Dev` column of `chronyc sourcestats`, for one source after it has settled.
+- **Raw sample statistics:** column 8 of `/var/log/chrony/refclocks.log` (the cooked offset: raw sample plus configured `offset`), over a stated window. Percentiles are reported instead of standard deviation wherever a few outliers would dominate.
+- **Kernel minus poller:** the same pulse measured by both sources, paired by second. This removes any common error in the system clock and shows only how the two timestamps differ.
+- **Poller health:** the per-minute line from `ppspoll` (sent / dropped / missed / mean bracket width).
+
+## 1. Baseline problems before ppspoll
+
+| Problem | Symptom | Fix |
+|---|---|---|
+| Floating PPS line | PPS samples jumping ±45 ms: a false "edge" on the falling side | `dtoverlay=pps-gpio,gpiopin=21,pull=down` |
+| GPS on the mini-UART, which shares a clock with the CPU | serial timing varied | `dtoverlay=disable-bt` (GPS on the PL011) |
+| GPS at 9600 baud | the once-a-second burst of 11 sentences (~770 bytes) takes ≈0.8 s. gpsd's timestamp choice varied between restarts: the NMEA offset was ≈0 ms in one session and **−507 ms** in the next, which chrony marked as a falseticker | receiver set to 115200 and saved in it (`gpsctl -s 115200`, `ubxtool -p SAVE`) |
+| gpsd after a restart at 115200 | gpsd stayed at 9600 instead of searching for the speed; NMEA reach 0 for 12 min | `GPSD_OPTIONS="-n -G -s 115200"` |
+| CPU pinning done with `taskset` in `rc.local` | lost whenever chronyd or gpsd restarted (gpsd had silently moved off its core) | `CPUAffinity=` in systemd drop-ins |
+| chrony refclock logs at 1 Hz | ≈25 MB/day written to the SD card | `/var/log/chrony` on tmpfs, rotated daily |
+
+## 2. Where the PPS interrupt goes
+
+`/proc/interrupts`, sampled 10 s apart with the SDR streaming:
+
+| Interrupt | Spread over cores | Rate | Affinity settable? |
+|---|---|---|---|
+| `dwc_otg_sim-fiq` (USB FIQ) | evenly over all 4 | ≈8,400 /s in total | no |
+| `dwc_otg_hcd` (USB) | evenly over all 4 | ≈580 /s | no ("Operation not permitted") |
+| `uart-pl011`, `mmc0/1` | evenly over all 4 | low | no |
+| `pps@15` (GPIO21) | evenly over all 4 | 1 /s | no |
+| `arch_timer` | per core; low on isolated core 3 | 250 /s per busy core | — |
+
+The kernel (`6.12.x-rpi-v8`) is built with `CONFIG_NO_HZ_IDLE` but **not** `CONFIG_NO_HZ_FULL` or `CONFIG_RCU_NOCB_CPU`. So `isolcpus=3` is the only isolation available, and `irqaffinity=`, `nohz_full=` and `rcu_nocbs=` have no useful effect.
+
+## 3. Kernel PPS against ppspoll
+
+### First run (poller version 1, sharing core 3 with chronyd and gpsd)
+Ten minutes, both sources measured; the kernel PPS selected.
+
+| | Kernel PPS | PPSP |
+|---|---|---|
+| `sourcestats` std dev | 309 ns | **51 ns** |
+| raw, middle 50 % | 1.6 µs wide | 0.75 µs wide |
+| median offset, relative to each other | — | poller sees the edge **8.85 µs earlier** |
+
+### The bracketing bug
+The PPSP raw distribution had a second cluster about 13 µs late, roughly 9 % of samples. The cause was in version 1: it took the clock time **after** each low read. When the kernel PPS interrupt (triggered by the edge itself) landed on core 3 between a low read and that clock read, the "last low" time was taken after the interrupt handler had finished. The bracket looked narrow, so the late sample was accepted.
+
+Version 2 keeps one clock read between every pair of GPIO reads and brackets the edge with the reads on **both** sides. An interruption anywhere in the bracket now widens it past the 2 µs limit, and the sample is dropped. After the fix, the raw PPSP p1–p99 range was **8.56 … 9.93 µs**: one cluster, 1.4 µs wide, against the kernel PPS's 8.3 µs.
+
+### With PPSP preferred and core 3 dedicated
+chronyd and gpsd moved to cores 0–2; ppspoll alone on core 3. Snapshots of `chronyc sourcestats`:
+
+| When | Kernel PPS std dev | PPSP std dev |
+|---|---|---|
+| 10 min after the switch | 1.46 µs | **19 ns** |
+| ≈1 h later | 453 ns | **26 ns** |
+
+Poller per minute, typically: 44–47 sent, 13–17 dropped, 0 missed, mean bracket 255–280 ns. Its CPU use is ≈0.1–0.7 % of one core.
+
+Kernel minus poller for the same pulse, median: **+8.9 µs** (5th–95th percentile about 7.6 … 10.1 µs). That is the interrupt path's delay. It's compensated with `offset 8.9e-6` on the kernel PPS line, which keeps the kernel PPS usable as a backup.
+
+## 4. NMEA offset at 115200 baud
+
+| gpsd mode | Raw NMEA median (relative to PPS) | `offset` used |
+|---|---|---|
+| NMEA text, 9600 baud | varied between restarts (≈ −0.1 s … −0.6 s) | 0.102 (could not be fixed) |
+| NMEA text, 115200 baud | ≈ −0.085 s (+16.5 ms with offset 0.102) | — (short-lived) |
+| **UBX binary, 115200** (gpsd switches the u-blox to binary at start) | ≈ **−0.046 s** | **0.046** (an hour's average was then running to refine it) |
+
+With 0.046, the first 7 minutes gave a median of +1.7 ms; 5th–95th percentile −3.4 … +4.2 ms (the u-blox's serial-timing jitter).
+
+### The sign mistake
+In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the correction is **new = current − median(cooked)**. During development it was once applied the other way (0.102 → 0.158 instead of 0.046), which doubled the error to about 113 ms. On the next chrony restart, chrony selected NMEA briefly before any PPS samples had arrived, and **stepped the system clock by ≈114 ms**. PPSP took over within minutes, but LAN clients were served wrong time in between. The poller also recorded "missed" pulses, because the expected edge had moved out of its ±0.5 ms window. Lessons:
+
+- Check the sign against a fresh measurement before restarting chrony.
+- After any NMEA offset change, watch `chronyc sources` for the first 2 minutes.
+
+## 5. Change log
+
+| Step | Change |
+|---|---|
+| 1 | PPS pull-down; GPS moved to the PL011 UART; gpsd watchdog |
+| 2 | chrony PPS refclock `poll 4 filter 16`; NMEA offset measured over 1 h |
+| 3 | Desktop packages removed; boots to `multi-user.target`; chrony logs on tmpfs |
+| 4 | u-blox switched to 115200 and saved; gpsd `-s 115200` |
+| 5 | chronyd and gpsd pinned with systemd `CPUAffinity` (replacing `rc.local` `taskset`) |
+| 6 | ppspoll v1 alongside the kernel PPS (`noselect`) |
+| 7 | ppspoll v2: edge bracketed on both sides |
+| 8 | core 3 dedicated to ppspoll; chronyd and gpsd on cores 0–2 |
+| 9 | PPSP set to `prefer`; kernel PPS demoted to backup with `offset 8.9e-6` |
+| 10 | NMEA offset re-measured for UBX at 115200: 0.046 (an hour's refinement then running) |
+| 11 | Dashboard: poller panels and performance-coloured status tiles |
