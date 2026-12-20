@@ -88,7 +88,38 @@ Kernel minus poller for the same pulse, median: **+8.9 µs** (5th–95th percent
 | | per-pulse noise, robust (IQR/1.349) | per-pulse noise, std dev | chrony `sourcestats` std dev |
 |---|---|---|---|
 | v2 (bracket), 16 min | 56.8 ns | 68.8 ns | 74 ns |
-| v3 (fit), 20 min | *measurement running at the time of this commit* | | |
+| **v3 (fit), 20 min** | **27.0 ns** | 53.4 ns | — |
+
+Extremes of the pulse-to-pulse differences (1st … 99th percentile): v2 −230 … +257 ns, **v3 −103 … +76 ns**. So v3 halves the typical per-pulse noise and makes the tails about 3× tighter. The plain standard deviation improves less because a few remaining outliers dominate it, and chrony's median filter discards most of those. Fit residual of sent pulses: median 26 ns, 95th percentile 70 ns.
+
+chrony's `sourcestats` std dev for PPSP isn't a clean comparison between versions: it also contains the system clock's own wander between chrony updates, which changes with temperature.
+
+### Robustness under reduced CPU clock
+Under-voltage makes the Pi 3 firmware drop the ARM clock to 600 MHz, and this Pi's supply triggers that several times a day. One such event exposed three bugs in the first v3. Each was then reproduced by capping `scaling_max_freq` at 600 MHz for 2 minutes:
+
+| Problem at 600 MHz | Cause | Fix |
+|---|---|---|
+| ≈240,000 calibration failures in one minute | `clock_gettime` slows down, so every `[cnt \| clock_gettime \| cnt]` reading was wider than the 1–2 ticks accepted; and a failure retried at once, in a tight loop | accept readings up to 4 ticks wide, require agreement from half the readings, and on a failure skip that pulse only |
+| 30–45 pulses a minute missed | the wider calibration search took > 1 ms at 600 MHz and ran *before* polling, so the edge had already passed | take the 48 readings before the edge (≈10 µs); solve after it. The polling deadline uses a rough conversion from one reading |
+| failures fed on themselves | the next window was predicted from a *dropped* pulse's fit, and the wide re-acquisition scan ran into the kernel's real-time limit (950 ms/s), which corrupted the next fit | predict from the raw counter at the edge iteration; re-acquire by aiming at the next whole second (the clock is disciplined); wide scan only after 3 misses, with a 5 ms sleep every 200 ms |
+
+After the fixes, at 600 MHz: **0 missed, 0 calibration failures**, 21–29 pulses sent a minute (more of them dropped as stalls, since each iteration takes ≈150 ns instead of ≈84).
+
+### Does the SDR matter? (readsb stopped for 10 min)
+| | with readsb | without readsb |
+|---|---|---|
+| USB FIQ (`dwc_otg_sim-fiq`), per s | 8,448 | **8,151** |
+| USB host interrupts (`dwc_otg_hcd`), per s | 572 | 271 |
+| **kernel PPS** per-pulse noise, robust | 1,231 ns | **831 ns** (−32 %) |
+| kernel PPS extremes, 1st…99th percentile | −4.9 … +4.4 µs | −2.9 … +2.6 µs |
+| PPSP per-pulse noise, robust | 28.1 ns | 30.1 ns |
+| PPSP std dev | 71.5 ns | **25.2 ns** |
+| PPSP extremes | −158 … +86 ns | −80 … +68 ns |
+| ppspoll drops per minute | 18–35 | 14–23 |
+
+- **The ≈8,000 FIQs a second are not the SDR's.** They are the USB controller's 8 kHz microframe tick, which runs whatever the traffic. On a Pi 3B the Ethernet chip is on the same USB bus, so it can't be avoided.
+- The SDR's traffic causes about a third of the kernel PPS jitter. The remaining ≈0.8 µs comes from the interrupt path and the USB tick.
+- PPSP's typical noise doesn't change; readsb only adds occasional outliers and extra drops, which chrony's filter removes. **An SDR and the time server can share this Pi** as long as the poller is the reference.
 
 ## 4. NMEA offset at 115200 baud
 
@@ -96,9 +127,11 @@ Kernel minus poller for the same pulse, median: **+8.9 µs** (5th–95th percent
 |---|---|---|
 | NMEA text, 9600 baud | varied between restarts (≈ −0.1 s … −0.6 s) | 0.102 (could not be fixed) |
 | NMEA text, 115200 baud | ≈ −0.085 s (+16.5 ms with offset 0.102) | — (short-lived) |
-| **UBX binary, 115200** (gpsd switches the u-blox to binary at start) | ≈ **−0.046 s** | **0.046** (an hour's average was then running to refine it) |
+| **UBX binary, 115200** (gpsd switches the u-blox to binary at start) | ≈ **−0.046 s** or ≈ **−0.081 s** (two states, see below) | 0.046, then proposed 0.063 (the midpoint) |
 
 With 0.046, the first 7 minutes gave a median of +1.7 ms; 5th–95th percentile −3.4 … +4.2 ms (the u-blox's serial-timing jitter).
+
+**Two timing states in UBX mode.** In the hour after setting 0.046, the cooked NMEA offset sat at about +1 ms, then at 11:44:37 UTC it jumped to **−35 ms** and stayed there. Nothing happened on the system at that moment, and a later gpsd restart kept the −35 ms state. gpsd timestamps a fix at the end of each burst of messages, decides for itself which message ends the burst, and can change that choice mid-run. A 36 ms shift at 115200 baud is ≈400 bytes, about the size of the satellite-list message that feeds the dashboard's sky view. So the NMEA offset has two stable states and can switch between them at any time. The hour-long job correctly refused to average them (the spread check failed: p5 −35 ms, p95 +3.5 ms). The proposed setting is the midpoint (0.063), so either state is within ±18 ms. NMEA only has to number the seconds (±0.5 s); the offset matters only if PPS is lost and NMEA becomes the fallback.
 
 ### The sign mistake
 In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the correction is **new = current − median(cooked)**. During development it was once applied the other way (0.102 → 0.158 instead of 0.046), which doubled the error to about 113 ms. On the next chrony restart, chrony selected NMEA briefly before any PPS samples had arrived, and **stepped the system clock by ≈114 ms**. PPSP took over within minutes, but LAN clients were served wrong time in between. The poller also recorded "missed" pulses, because the expected edge had moved out of its ±0.5 ms window. Lessons:
@@ -123,3 +156,5 @@ In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the
 | 11 | Dashboard: poller panels and performance-coloured status tiles |
 | 12 | u-blox UBX-TIM-TP (sawtooth `qErr`) enabled and saved. Measured sawtooth: ±10.4 ns, 6.2 ns rms (48 MHz receiver clock). Too small to matter next to v2's ≈75 ns per-pulse noise, so not applied yet |
 | 13 | ppspoll v3: timer-counter fit, pre-edge only, edge-stall rejection, integer-only calibration |
+| 14 | ppspoll v3 robustness: calibration solved after the edge, tolerant of a slow CPU, no tight retry loops, re-acquisition aimed at the whole second; per-pulse log rotated daily |
+| 15 | Measured: v3 per-pulse noise 27 ns vs v2 57 ns; readsb accounts for ≈⅓ of kernel PPS jitter; NMEA has two UBX timing states 36 ms apart |

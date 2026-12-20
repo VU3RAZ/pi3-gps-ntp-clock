@@ -18,6 +18,7 @@ Further documentation:
 | | Kernel PPS (`pps-gpio` interrupt) | **ppspoll (core 3 poller)** |
 |---|---|---|
 | chrony filtered spread (`sourcestats` std dev) | 300 ns – 1.5 µs | **19 – 74 ns** with v2 once preferred (v3: see docs/measurements.md) |
+| **per-pulse noise** (pulse-to-pulse differences ÷ √2, robust) | ≈1.1–1.3 µs | v2: 57 ns · **v3: 27 ns** |
 | raw samples, 5th–95th percentile width | 4 – 6 µs | **≈1.3 µs** |
 | uncertainty of each pulse's timestamp | interrupt latency, µs | v2: ≈260 ns bracket · **v3: ≈83 ns** (one loop iteration) |
 | systematic delay vs the actual edge | **≈ +8.9 µs (late)** | tens of ns (GPIO read latency) |

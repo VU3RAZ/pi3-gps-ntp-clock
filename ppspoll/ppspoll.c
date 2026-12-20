@@ -64,6 +64,7 @@ struct sock_sample {           // chrony refclock_sock.c protocol
 #define POST 16           // keep polling a little after the edge (not fitted)
 #define EDGE_MAX_TICKS 3
 #define NCAL 48
+#define CAL_MAX_W 4           // widest [cnt|clock_gettime|cnt] reading used, ticks
 
 static volatile sig_atomic_t running = 1, reopen_log = 0;
 static void on_signal(int s) { (void) s; running = 0; }
@@ -111,22 +112,29 @@ static int sock_open(const char *path) {
 // clock_gettime() converts the counter value it read internally, which lies in [a, b] for each
 // [a = cnt | t = clock_gettime | b = cnt] reading. The true K is the one value consistent with every
 // reading; candidates come from each reading's endpoints. Returns 0 on success.
-static int calibrate(double tick_ns, uint64_t *cref, int64_t *tref, double *K, int *agree) {
-    uint64_t a[NCAL], b[NCAL];
-    int64_t t[NCAL];
-    for (int i = 0; i < NCAL; i++) { a[i] = cnt(); t[i] = now_ns(); b[i] = cnt(); }
+struct cal { uint64_t a[NCAL], b[NCAL]; int64_t t[NCAL]; };
+// Taking the readings is fast (~10 us); solving is not (up to ~1 ms at 600 MHz), so the readings are
+// taken before the edge and solved after it.
+static void cal_take(struct cal *cl) {
+    for (int i = 0; i < NCAL; i++) { cl->a[i] = cnt(); cl->t[i] = now_ns(); cl->b[i] = cnt(); }
+}
+static int cal_solve(const struct cal *cl, double tick_ns, uint64_t *cref, int64_t *tref, double *K, int *agree) {
+    const uint64_t *a = cl->a, *b = cl->b;
+    const int64_t *t = cl->t;
     uint64_t c0 = a[0];
     int64_t t0 = t[0];
     int best_n = 0;
     double best_k = 0;
+    // Readings are usually 1-2 ticks wide; at reduced CPU clock (e.g. 600 MHz after under-voltage)
+    // clock_gettime takes longer and they widen, so accept up to CAL_MAX_W ticks.
     for (int j = 0; j < NCAL; j++) {
-        if (b[j] - a[j] > 1) continue;
+        if (b[j] - a[j] > CAL_MAX_W) continue;
         for (uint64_t cj = a[j]; cj <= b[j]; cj++) {
             double kc = (double) (t[j] - t0) - (double) (cj - c0) * tick_ns;
             int n = 0;
             double ksum = 0;
             for (int i = 0; i < NCAL; i++) {
-                if (b[i] - a[i] > 2) continue;
+                if (b[i] - a[i] > CAL_MAX_W) continue;
                 for (uint64_t ci = a[i]; ci <= b[i]; ci++) {
                     double ki = (double) (t[i] - t0) - (double) (ci - c0) * tick_ns;
                     if (fabs(ki - kc) <= 2.0) { n++; ksum += ki; break; }
@@ -136,7 +144,7 @@ static int calibrate(double tick_ns, uint64_t *cref, int64_t *tref, double *K, i
         }
     }
     *agree = best_n;
-    if (best_n < NCAL * 3 / 4) return -1;
+    if (best_n < NCAL / 2) return -1;
     *cref = c0;
     *tref = t0;
     *K = best_k;
@@ -207,7 +215,10 @@ int main(int argc, char **argv) {
     static uint64_t ring[RING];
     int sfd = -1;
     int64_t expected = 0;          // expected next edge (ns, CLOCK_REALTIME); 0 = acquiring
-    long n_sent = 0, n_drop = 0, n_miss = 0, n_nosock = 0, n_calfail = 0, n_stall = 0;
+    long n_sent = 0, n_drop = 0, n_miss = 0, n_nosock = 0, n_calfail = 0, n_stall = 0, n_miss_early = 0, n_miss_high = 0;
+    int64_t wake_late_max = 0;
+    int consec_miss = 0, dbg_left = 0;
+    long n_calfail_found = 0;
     double width_sum = 0, resid_sum = 0;
     int64_t stat_t = now_ns();
     printf("ppspoll: method %s, cpu %d gpio %d socket %s window ±%d us, drop limit %d ns, counter %.3f ns/tick%s%s\n",
@@ -216,34 +227,39 @@ int main(int argc, char **argv) {
 
     while (running) {
         int64_t deadline;
+        if (!expected && consec_miss < 3) {
+            // the system clock is disciplined, so the edge is at (or within microseconds of) a whole second
+            int64_t n = now_ns();
+            expected = (n / 1000000000LL + 1) * 1000000000LL;
+            if (expected - n < (int64_t) window_us * 1000 + 2000000) expected += 1000000000LL;
+        }
         if (expected) {
             int64_t wake = expected - (int64_t) window_us * 1000;
             struct timespec ws = {.tv_sec = wake / 1000000000LL, .tv_nsec = wake % 1000000000LL};
             while (clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &ws, NULL) == EINTR && running) {}
+            int64_t late = now_ns() - wake;
+            if (late > wake_late_max) wake_late_max = late;
             deadline = expected + (int64_t) window_us * 1000;
         } else {
-            deadline = now_ns() + 1500000000LL;      // acquisition: poll up to 1.5 s
+            deadline = now_ns() + 1500000000LL;      // wide acquisition: poll up to 1.5 s (with breaks, see below)
         }
         // Find a low level first (the pulse is ~100 ms wide; if we wake inside it, wait for it to end).
         int64_t t = now_ns();
         while (running && (gpio_read(gplev0) & mask) && t < deadline) t = now_ns();
+        if (t >= deadline) n_miss_high++;          // pin never went low inside the window
         int found = 0, sent = 0;
         int64_t edge = 0;
         double width = 0, resid = 0;
         int agree = 0;
 
         if (method == 1) {
-            uint64_t cref;
-            int64_t tref;
-            double K;
-            if (calibrate(tick_ns, &cref, &tref, &K, &agree) < 0) {
-                n_calfail++;
-                expected = 0;
-                continue;
-            }
-            uint64_t dl_cnt = cref + (uint64_t) (((double) (deadline - tref) - K) / tick_ns);
+            static struct cal cl;
+            cal_take(&cl);
+            // rough counter deadline from one reading (good to ~100 ns, plenty for a deadline)
+            uint64_t dl_cnt = cl.a[NCAL - 1] + (uint64_t) ((double) (deadline - cl.t[NCAL - 1]) / tick_ns);
             uint32_t i = 0, k = 0;
             int have_low = 0;
+            uint64_t last_break = cnt(), brk_ticks = (uint64_t) (200e6 / tick_ns);
             while (running) {
                 uint32_t v = gpio_read(gplev0);
                 uint64_t c = cnt();
@@ -255,10 +271,35 @@ int main(int argc, char **argv) {
                         have_low = 1;
                     }
                     if (!found && c >= dl_cnt) break;
+                    if (!found && !expected && c - last_break >= brk_ticks) {   // wide acquisition only
+                        struct timespec pause = {0, 5000000L};
+                        nanosleep(&pause, NULL);
+                        last_break = cnt();
+                        have_low = 0;                     // re-establish a low reading after the pause
+                    }
                 } else if (i - k >= POST) {
                     break;
                 }
                 i++;
+            }
+            uint64_t cref = 0;
+            int64_t tref = 0;
+            double K = 0;
+            if (cal_solve(&cl, tick_ns, &cref, &tref, &K, &agree) < 0) {
+                // skip this pulse only; the next window comes from the previous prediction
+                n_calfail++;
+                if (found) { found = 0; n_calfail_found++; }
+                if (expected) expected += 1000000000LL;
+                else { struct timespec pause = {0, 100000000L}; nanosleep(&pause, NULL); }
+                goto stats;
+            }
+            if (!found && expected && dbg_left > 0) {
+                dbg_left--;
+                uint32_t lv = gpio_read(gplev0) & mask;
+                int64_t nn = now_ns();
+                printf("ppspoll: miss: iterations %u, have_low %d, pin now %d, stopped %+lld us from expected, "
+                       "dl_cnt-cref %llu ticks, cal K %.1f ns agree %d\n", i, have_low, lv ? 1 : 0,
+                       (long long) ((nn - expected) / 1000), (unsigned long long) (dl_cnt - cref), K, agree);
             }
             if (found && k >= 32) {
                 // least-squares line through counter vs iteration index, iterations [k-PRE, k-1]
@@ -288,9 +329,13 @@ int main(int argc, char **argv) {
                     n_drop++;
                     if (edge_step > EDGE_MAX_TICKS) n_stall++;
                 }
-                expected = edge + 1000000000LL;
+                // next window from the raw counter at the edge iteration (no fit involved): robust even
+                // when this pulse's fit was bad
+                int64_t raw_edge = tref + (int64_t) llround(K + (double) (int64_t) (ring[k & (RING - 1)] - cref) * tick_ns);
+                expected = raw_edge + 1000000000LL;
             } else if (found) {
                 found = 0;                            // edge too soon after waking to fit: treat as missed
+                n_miss_early++;
             }
         } else {
             // method 0: clock read between consecutive GPIO reads, edge bracketed on both sides
@@ -321,21 +366,26 @@ int main(int argc, char **argv) {
             if (lf) fclose(lf);
             lf = open_log(log_path);
         }
+    stats:
         if (found && lf) fprintf(lf, "%lld,%d,%.1f,%.1f,%d\n", (long long) edge, sent, width, resid, agree);
         if (!found && running) {
             n_miss++;
-            expected = 0;                            // re-acquire
+            consec_miss++;
+            expected = 0;                            // re-acquire: next whole second first, wide scan after 3 misses
+        } else if (found) {
+            consec_miss = 0;
         }
         int64_t tn = now_ns();
         if (tn - stat_t >= 60000000000LL) {
             // first part kept compatible with clockdash's parser: "mean gap" = mean width of the interval
             // the edge is known to lie in (method 1: one loop iteration; method 0: the clock bracket)
             printf("ppspoll: last 60 s: sent %ld, dropped (gap>%d ns) %ld, missed %ld, socket errors %ld, mean gap %.0f ns, "
-                   "method %s, mean fit residual %.0f ns, edge stalls %ld, calibration failures %ld\n",
+                   "method %s, mean fit residual %.0f ns, edge stalls %ld, calibration failures %ld, missed: early %ld high %ld, max wake lateness %lld us\n",
                    n_sent, max_ns, n_drop, n_miss, n_nosock, n_sent ? width_sum / n_sent : 0.0,
-                   method ? "fit" : "bracket", n_sent ? resid_sum / n_sent : 0.0, n_stall, n_calfail);
+                   method ? "fit" : "bracket", n_sent ? resid_sum / n_sent : 0.0, n_stall, n_calfail, n_miss_early, n_miss_high, (long long) (wake_late_max / 1000));
             if (lf) fflush(lf);
-            n_sent = n_drop = n_miss = n_nosock = n_calfail = n_stall = 0;
+            n_sent = n_drop = n_miss = n_nosock = n_calfail = n_stall = n_miss_early = n_miss_high = 0;
+            wake_late_max = 0;
             width_sum = resid_sum = 0;
             stat_t = tn;
         }
