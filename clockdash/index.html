@@ -503,7 +503,7 @@ function render() {
     grade(tr.skew_ppm, [0.01, 0.05, 0.2], "skew (frequency uncertainty): good ≤ 0.01 · fair ≤ 0.05 · poor ≤ 0.2 ppm")));
   const fixm = (g.fix || {}).mode;
   tiles.appendChild(tile("Satellites", `${g.usat ?? "—"} / ${g.nsat ?? "—"}`, `used / tracked · ${FIXMODE[fixm] || "—"}`,
-    fixm !== 3 ? ["critical", "no 3D fix"] : grade(g.usat == null ? null : -g.usat, [-8, -5, -4], "used in fix: good ≥ 8 · fair ≥ 5 · poor = 4")));
+    fixm !== 3 ? ["critical", "no 3D fix"] : grade(g.usat == null ? null : -g.usat, [-6, -5, -4], "used in fix: good ≥ 6 · fair = 5 · poor = 4")));
   tiles.appendChild(tile("NMEA offset (5 min)", n5 ? fmtSec(n5.median) : "—", n5 ? `p5 ${fmtSec(n5.p5)} · p95 ${fmtSec(n5.p95)}` : "",
     grade(n5 ? Math.abs(n5.median) : null, [5e-3, 20e-3, 100e-3], "|median| after correction: good ≤ 5 ms · fair ≤ 20 ms · poor ≤ 100 ms (must stay well under 500 ms)")));
   tiles.appendChild(tile("CPU temperature", pi.temp_c != null ? pi.temp_c.toFixed(1) + " °C" : "—", `CPU ${pi.cpu_util ?? "—"}% busy · ${pi.cpu_mhz ?? "—"} MHz`,
