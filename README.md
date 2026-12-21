@@ -12,6 +12,7 @@ Also included:
 Further documentation:
 - [docs/measurements.md](docs/measurements.md): every measurement behind these numbers, how it was taken, and a change log including mistakes.
 - [docs/dashboard.md](docs/dashboard.md): the dashboard's panels, data files and the thresholds behind its status colours.
+- [docs/hardware-options.md](docs/hardware-options.md): what limits the clock now, and the receivers, boards and oscillators that would improve it, with prices and wiring.
 
 ## Results (same Pi, same GPS, same hour)
 
