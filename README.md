@@ -117,6 +117,11 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    ubxtool -P 15 -c 0x06,0x31,0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x40,0x42,0x0f,0x00,0x40,0x42,0x0f,0x00,0x00,0x00,0x00,0x00,0xa0,0x86,0x01,0x00,0x00,0x00,0x00,0x00,0x77,0x00,0x00,0x00
    ```
    The CFG-TP5 line also rewrites the other time-pulse fields with the M8 defaults: 1 s period, 100 ms pulse when locked, no pulse when unlocked, flags 0x77. Read yours first with `ubxtool -P 15 -p CFG-TP5` and keep any you have changed.
+
+   Satellite systems: firmware 2.01 tracks two main systems at once. In the Asia-Pacific region, BeiDou usually gives more and stronger high-elevation satellites than GLONASS, which helps with a limited sky view:
+   ```sh
+   ubxtool -P 15 -d GLONASS && ubxtool -P 15 -e BEIDOU && ubxtool -P 15 -p SAVE
+   ```
 4. **CPU pinning and chrony.** Copy `systemd/chrony.service.d/*` and `systemd/gpsd.service.d/*` to `/etc/systemd/system/…`. Install `chrony/chrony.conf` and **change `allow`** to your subnet. Optionally install the tmpfs mount for chrony's logs (`var-log-chrony.mount`: set the uid/gid for `_chrony`, then `systemctl enable var-log-chrony.mount`) and `logrotate/chrony`.
 5. **ppspoll**
    ```sh
