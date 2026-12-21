@@ -150,6 +150,24 @@ In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the
 - Check the sign against a fresh measurement before restarting chrony.
 - After any NMEA offset change, watch `chronyc sources` for the first 2 minutes.
 
+### chrony poll interval for PPSP: 16 s → 4 s
+
+The system-clock offset showed bursts of ±40–80 ns that flipped sign every few minutes. chrony's tracking log (closed box, 02:45–08:00) put the 16 s corrections at 37 ns SD, with a broad spectral bump at 2–4.5 min. Autocorrelation was negative at 1–2 min and positive near 3 min. That is chrony's loop ringing: the Pi crystal wanders 0.5–2 ppb over minutes (0.5 ppb for 3 min is 90 ns), and a 16 s update with a 16-pulse median reacts late. Per-pulse noise (≈28 ns) was not the limit: a 16-pulse median of it is ≈9 ns.
+
+Changing the PPSP refclock from `poll 4 filter 16` to `poll 2 filter 4` tracks the crystal faster at the cost of noisier single updates:
+
+| Window | Poll | Temp | \|offset\| median / p95 / max (dashboard, 1 min) | 1-min mean of raw PPSP offset, SD | 4-min mean, SD |
+|---|---|---|---|---|---|
+| night 02:45–08:00 | 16 s | 68.2 °C | 5 / 37 / 72 ns | 48.5 ns | 23.7 ns |
+| midday 11:50–13:38 | 16 s | 69.0 °C | 4 / 32 / 85 ns | 42.0 ns | 18.7 ns |
+| 14:00–16:10 | 4 s | 71.3 °C | 4 / 15 / 84 ns | 21.6 ns | 11.4 ns |
+
+About half the wander, with per-pulse noise (28.5 ns) and minute-to-minute frequency change (1.9 ppb/min) unchanged, in a warmer window.
+
+### u-blox qErr (sawtooth correction): no gain here
+
+UBX-TIM-TP reports qErr, the known quantisation error of the next pulse. It is valid on this NEO-M8N and spans ±10.5 ns (6.0 ns rms). Logged against ppspoll's per-pulse offsets for 20 min (669 matched pulses), the correlation was −0.06…+0.04 at lags −2…+2 s, where a visible 6 ns term would give ≈+0.19. Subtracting qErr made the scatter slightly worse with either sign. qErr flips nearly every second (lag-1 autocorrelation −0.43), so its 1-min mean wanders only 0.8 ns, against 39.5 ns for the PPSP offset. The poller's ±22 ns step hides it per pulse, and it averages out over time. qErr correction is worth it only with sub-ns pulse timestamping, or when the sawtooth "hangs" (not seen in this window; bounded at ±10 ns anyway).
+
 ## 5. Change log
 
 | Step | Change |
@@ -173,3 +191,4 @@ In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the
 | 17 | Dashboard: min/avg/max candles under each status tile; ppspoll backs off its wide re-acquisition scan during GPS outages |
 | 18 | u-blox: dynamic model portable → stationary; antenna cable delay 50 ns (default) → 1 ns for the 10 cm cable (moves the PPS ≈49 ns closer to UTC: absolute accuracy, not jitter); ppspoll first wide scan at miss 10; PackageKit (started by apt's hook after the daily `apt-get update`) masked |
 | 19 | u-blox: GPS + BeiDou instead of GPS + GLONASS, saved. Fix lost for ≈9 s at the switch (no wide scans). BeiDou satellites came in at 37–38 dB within 4 min; GLONASS's best had been 29 dB |
+| 20 | chrony PPSP refclock `poll 4 filter 16` → `poll 2 filter 4` (loop ringing from crystal wander; p95 offset 37 → 15 ns). qErr correction tested and not adopted |

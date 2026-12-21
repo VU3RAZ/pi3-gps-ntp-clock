@@ -28,7 +28,7 @@ Under each tile (except the temperature coefficient, which has no stored history
 | Under-voltage (24 h) | kernel "Undervoltage detected" events | 0 | ≤ 5 | ≤ 20 | more, or low right now |
 | Temperature coefficient | \|slope\| of frequency against temperature | ≤ 0.05 ppm/°C | ≤ 0.1 | ≤ 0.3 | more |
 
-**Per-pulse noise** is the robust spread (IQR/1.349) of differences between consecutive-second samples, divided by √2. A plain standard deviation of raw offsets over a minute mostly measures the *system clock* drifting between chrony's 16 s corrections (tens of ns per second when the temperature changes), not the PPS source. Differencing cancels that slow drift. The raw 1-minute standard deviation is still shown in each tile's note. The two jitter tiles use different scales because the two methods differ by more than tenfold. The source chrony is using is marked "★ reference".
+**Per-pulse noise** is the robust spread (IQR/1.349) of differences between consecutive-second samples, divided by √2. A plain standard deviation of raw offsets over a minute mostly measures the *system clock* drifting between chrony's 4 s corrections (tens of ns per second when the temperature changes), not the PPS source. Differencing cancels that slow drift. The raw 1-minute standard deviation is still shown in each tile's note. The two jitter tiles use different scales because the two methods differ by more than tenfold. The source chrony is using is marked "★ reference".
 
 chrony's **RMS offset** is shown but deliberately not graded. It is a slowly decaying average of past corrections, so after one disturbance (for example a clock step) it stays high for hours while the clock itself is already at a few ns.
 

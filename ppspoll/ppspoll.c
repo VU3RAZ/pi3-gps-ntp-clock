@@ -33,7 +33,7 @@
 //
 // Usage: ppspoll [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_ns] [-M 0|1] [-l pulses.csv]
 //   defaults: -c 3 -g 21 -s /run/chrony/ppspoll.sock -w 500 -M 1 -m 120 (method 0 default -m 2000)
-// chrony.conf:  refclock SOCK /run/chrony/ppspoll.sock refid PPSP poll 4 filter 16 precision 1e-7
+// chrony.conf:  refclock SOCK /run/chrony/ppspoll.sock refid PPSP poll 2 filter 4 precision 1e-7 prefer
 //
 // Build: gcc -O2 -Wall -Wextra -o ppspoll ppspoll.c       (aarch64 only)
 #define _GNU_SOURCE
