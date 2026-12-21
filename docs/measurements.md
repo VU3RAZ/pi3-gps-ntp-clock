@@ -168,6 +168,21 @@ About half the wander, with per-pulse noise (28.5 ns) and minute-to-minute frequ
 
 UBX-TIM-TP reports qErr, the known quantisation error of the next pulse. It is valid on this NEO-M8N and spans ±10.5 ns (6.0 ns rms). Logged against ppspoll's per-pulse offsets for 20 min (669 matched pulses), the correlation was −0.06…+0.04 at lags −2…+2 s, where a visible 6 ns term would give ≈+0.19. Subtracting qErr made the scatter slightly worse with either sign. qErr flips nearly every second (lag-1 autocorrelation −0.43), so its 1-min mean wanders only 0.8 ns, against 39.5 ns for the PPSP offset. The poller's ±22 ns step hides it per pulse, and it averages out over time. qErr correction is worth it only with sub-ns pulse timestamping, or when the sawtooth "hangs" (not seen in this window; bounded at ±10 ns anyway).
 
+### Fixed 1000 MHz ARM clock
+
+With the `performance` governor, the Pi 3 runs at 1200 MHz and 1.32 V all the time. Lowering the clock to 1000 MHz (`scaling_max_freq`, then `arm_freq=1000` in config.txt) leaves the core voltage at 1.3188 V. The firmware lowers it only at the 600 MHz idle step. So the expected saving was small. First 20 minutes, against the hour before at 1200 MHz:
+
+| | 1200 MHz, 16:50–17:48 | 1000 MHz, 17:52–18:12 |
+|---|---|---|
+| SoC temperature | 73.4 °C | 71.5 °C |
+| \|offset\| median / p95 / max | 4 / 45 / 68 ns | 6 / 15 / 15 ns |
+| Frequency change | 4.2 ppb/min | 1.7 ppb/min |
+| Per-pulse noise | 28.7 ns | 30.8 ns |
+| ppspoll mean gap (poll step) | 83 ns | 97 ns |
+| Missed pulses | 0 | 0 |
+
+The 1200 MHz hour was disturbed (a 40 ppb crystal step at 16:43, a test logger, profiling runs), and the evening was cooling. Against the clean 14:00–16:10 window (15 ns p95, 1.9 ppb/min, 28.5 ns noise), 1000 MHz holds the clock about the same, about 2 °C cooler, for ≈2 ns more per-pulse noise. Kept.
+
 ## 5. Change log
 
 | Step | Change |
@@ -192,3 +207,4 @@ UBX-TIM-TP reports qErr, the known quantisation error of the next pulse. It is v
 | 18 | u-blox: dynamic model portable → stationary; antenna cable delay 50 ns (default) → 1 ns for the 10 cm cable (moves the PPS ≈49 ns closer to UTC: absolute accuracy, not jitter); ppspoll first wide scan at miss 10; PackageKit (started by apt's hook after the daily `apt-get update`) masked |
 | 19 | u-blox: GPS + BeiDou instead of GPS + GLONASS, saved. Fix lost for ≈9 s at the switch (no wide scans). BeiDou satellites came in at 37–38 dB within 4 min; GLONASS's best had been 29 dB |
 | 20 | chrony PPSP refclock `poll 4 filter 16` → `poll 2 filter 4` (loop ringing from crystal wander; p95 offset 37 → 15 ns). qErr correction tested and not adopted |
+| 21 | clockdash CPU 4.6 % → 1.6 % of a core (C JSON encoder, float statistics); ARM clock fixed at 1000 MHz (`arm_freq=1000`), ≈2 °C cooler |
