@@ -108,6 +108,15 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    ubxtool -P 15 -p SAVE      # use your receiver's protocol version
    ```
    Then copy `gpsd/gpsd.default` to `/etc/default/gpsd`. The `-s 115200` matters: after a restart, gpsd 3.22 stayed at 9600 instead of searching for the speed, and chrony lost NMEA.
+
+   Optional timing settings for the receiver. Set these, then `ubxtool -P 15 -p SAVE` again:
+   ```sh
+   ubxtool -P 15 -p MODEL,2   # dynamic model "stationary": the antenna doesn't move
+   # antenna cable delay (CFG-TP5 antCableDelay, ns): the factory default of 50 ns assumes a ~10 m cable.
+   # About 5 ns per metre of coax; here 10 cm -> 1 ns. Edit the 0x01,0x00 pair (little-endian int16).
+   ubxtool -P 15 -c 0x06,0x31,0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x40,0x42,0x0f,0x00,0x40,0x42,0x0f,0x00,0x00,0x00,0x00,0x00,0xa0,0x86,0x01,0x00,0x00,0x00,0x00,0x00,0x77,0x00,0x00,0x00
+   ```
+   The CFG-TP5 line also rewrites the other time-pulse fields with the M8 defaults: 1 s period, 100 ms pulse when locked, no pulse when unlocked, flags 0x77. Read yours first with `ubxtool -P 15 -p CFG-TP5` and keep any you have changed.
 4. **CPU pinning and chrony.** Copy `systemd/chrony.service.d/*` and `systemd/gpsd.service.d/*` to `/etc/systemd/system/…`. Install `chrony/chrony.conf` and **change `allow`** to your subnet. Optionally install the tmpfs mount for chrony's logs (`var-log-chrony.mount`: set the uid/gid for `_chrony`, then `systemctl enable var-log-chrony.mount`) and `logrotate/chrony`.
 5. **ppspoll**
    ```sh

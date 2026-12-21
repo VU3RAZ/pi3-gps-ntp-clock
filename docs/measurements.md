@@ -171,3 +171,4 @@ In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the
 | 15 | Measured: v3 per-pulse noise 27 ns vs v2 57 ns; readsb accounts for ≈⅓ of kernel PPS jitter; NMEA has two UBX timing states 36 ms apart |
 | 16 | NMEA offset set to the midpoint of the two UBX states, 0.063 (refined to 0.067 after 3 h more data); Wi-Fi turned off (`nmcli radio wifi off`, `dtoverlay=disable-wifi`): the timing Pi runs on wired Ethernet only |
 | 17 | Dashboard: min/avg/max candles under each status tile; ppspoll backs off its wide re-acquisition scan during GPS outages |
+| 18 | u-blox: dynamic model portable → stationary; antenna cable delay 50 ns (default) → 1 ns for the 10 cm cable (moves the PPS ≈49 ns closer to UTC: absolute accuracy, not jitter); ppspoll first wide scan at miss 10; PackageKit (started by apt's hook after the daily `apt-get update`) masked |
