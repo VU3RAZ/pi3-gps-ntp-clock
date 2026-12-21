@@ -105,6 +105,8 @@ Under-voltage makes the Pi 3 firmware drop the ARM clock to 600 MHz, and this Pi
 
 After the fixes, at 600 MHz: **0 missed, 0 calibration failures**, 21–29 pulses sent a minute (more of them dropped as stalls, since each iteration takes ≈150 ns instead of ≈84).
 
+**GPS outage backoff.** During a bad-reception stretch (01:20–02:40 IST, 3–5 satellites used, sometimes 0), pulses went missing. The wide 1.5 s re-acquisition scan then ran on almost every attempt, which kept core 3 about 97 % busy. CPU use reached 29 % and the SoC heated up by 4 °C. This scan is only needed when the system clock is badly off. During an outage chrony holds the clock to within microseconds, so a returning pulse still lands in the normal ±0.5 ms window at the whole second. That window is now tried every second. The wide scan runs after misses 3–5 in a row, then every 8th miss up to 30, every 30th up to 120, and every 60th after that. In a simulated outage (a test copy on core 2 watching an unused GPIO), 60 seconds of misses ran 7 wide scans. After the first two minutes the duty falls to 1.5 s in 60. The stats line adds `wide scans N`.
+
 ### Does the SDR matter? (readsb stopped for 10 min)
 | | with readsb | without readsb |
 |---|---|---|
@@ -159,3 +161,4 @@ In `refclocks.log`, the cooked offset equals **raw + configured offset**, so the
 | 14 | ppspoll v3 robustness: calibration solved after the edge, tolerant of a slow CPU, no tight retry loops, re-acquisition aimed at the whole second; per-pulse log rotated daily |
 | 15 | Measured: v3 per-pulse noise 27 ns vs v2 57 ns; readsb accounts for ≈⅓ of kernel PPS jitter; NMEA has two UBX timing states 36 ms apart |
 | 16 | NMEA offset set to the midpoint of the two UBX states, 0.063 (refined to 0.067 after 3 h more data); Wi-Fi turned off (`nmcli radio wifi off`, `dtoverlay=disable-wifi`): the timing Pi runs on wired Ethernet only |
+| 17 | Dashboard: min/avg/max candles under each status tile; ppspoll backs off its wide re-acquisition scan during GPS outages |

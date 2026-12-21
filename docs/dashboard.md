@@ -13,6 +13,8 @@ The collector uses only the Python standard library and runs as root under a san
 
 Each tile shows its status in three ways: a coloured bar on the left with a light tint, an icon with a word (✓ good · ⚠ fair · ⚠ poor · ✕ bad), and its thresholds in a tooltip on hover. The colour never carries the meaning on its own.
 
+Under each tile (except the temperature coefficient, which has no stored history) is a row of 24 candles covering the selected history range (1, 6, 24 or 48 h). Each candle's thin wick runs from the minimum to the maximum in its slice of time, and the short thick bar marks the average. The newest candle is drawn in the text colour. Hovering over a candle shows its time span with the min, average and max. Signed values (clock offset, NMEA) get a dashed zero line. Sources: offset `sys_offset`, jitter tiles `pps_noise` / `ppsp_noise`, poller `ppsp_drop`, crystal `freq`, satellites `usat`, NMEA `nmea_median`, temperature `temp`, under-voltage tile `core_v`.
+
 | Tile | Graded on | Good | Fair | Poor | Bad |
 |---|---|---|---|---|---|
 | System clock offset | larger of the current offset and chrony's last correction | ≤ 1 µs | ≤ 10 µs | ≤ 100 µs | more, or not synchronised |

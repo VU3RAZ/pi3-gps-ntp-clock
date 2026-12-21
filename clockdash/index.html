@@ -48,6 +48,14 @@ button { font: inherit; color: var(--text-primary); background: var(--surface-1)
   border-radius: 6px; padding: 3px 10px; cursor: pointer; }
 button[aria-pressed="true"] { border-color: var(--series-1); box-shadow: inset 0 0 0 1px var(--series-1); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.tile { position: relative; }
+.tile .candles { display: block; width: 100%; height: 34px; margin-top: 6px; overflow: visible; }
+.tile .candles .cz { stroke: var(--axis); stroke-dasharray: 2 2; }
+.tile .candles .cw { stroke: var(--series-1); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.tile .candles .cm { fill: var(--series-1); }
+.tile .candles .cl .cw { stroke: var(--text-primary); } .tile .candles .cl .cm { fill: var(--text-primary); }
+.tile .candles .hov .cw { stroke-width: 2.5; }
+.tile .tip { top: 100%; margin-top: 4px; z-index: 5; }
 .tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
 .tile .label { color: var(--text-secondary); font-size: 12px; }
 .tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
@@ -454,14 +462,79 @@ function table(tbl, head, rows, numCols) {
 function kv(box, pairs) { box.textContent = ""; for (const [k, v] of pairs) { box.appendChild(h("div", k)); box.appendChild(h("div", v)); } }
 // status: [level, rule text]; level = good | warning | serious | critical (always shown with icon + word, never colour alone)
 const ST_WORD = { good: "✓ good", warning: "⚠ fair", serious: "⚠ poor", critical: "✕ bad" };
+// ---- candles: history in the selected range cut into NC buckets; wick = min…max, bar = average
+const NC = 24;
+let candleHover = null;                       // {label, i}: re-shown after the 5 s re-render
+function candleData(key, f) {
+  const now = Date.now() / 1000, t0 = now - rangeH * 3600, w = rangeH * 3600 / NC, out = [];
+  for (let i = 0; i < NC; i++) out.push({ t: t0 + i * w, w, n: 0, min: Infinity, max: -Infinity, sum: 0 });
+  for (const r of history) {
+    if (r.t < t0 || r[key] == null || !isFinite(r[key])) continue;
+    const c = out[Math.min(NC - 1, Math.floor((r.t - t0) / w))], v = f ? f(r[key]) : r[key];
+    c.n++; c.sum += v; if (v < c.min) c.min = v; if (v > c.max) c.max = v;
+  }
+  for (const c of out) c.avg = c.n ? c.sum / c.n : null;
+  return out;
+}
+function candles(t, label, cs, fmt) {
+  const ok = cs.filter(c => c.n);
+  if (ok.length < 2) return;
+  let lo = Math.min(...ok.map(c => c.min)), hi = Math.max(...ok.map(c => c.max));
+  if (hi === lo) { lo -= 1e-12 + Math.abs(lo) * 0.01; hi += 1e-12 + Math.abs(hi) * 0.01; }
+  const H = 34, SW = 10, Y = v => 2 + (hi - v) / (hi - lo) * (H - 4);
+  const svg = el("svg", { class: "candles", viewBox: `0 0 ${NC * SW} ${H}`, preserveAspectRatio: "none", role: "img",
+    "aria-label": `${label}: ${NC} candles over ${rangeH} h, min/average/max` });
+  if (lo < 0 && hi > 0) el("line", { class: "cz", x1: 0, x2: NC * SW, y1: Y(0), y2: Y(0), "vector-effect": "non-scaling-stroke" }, svg);
+  const tip = h("div", null, "tip"); t.appendChild(tip);
+  const tf = rangeH > 24 ? (x => new Date(x * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })) : hhmm;
+  const gs = [];
+  const show = (i) => {
+    const c = cs[i]; gs.forEach((g, j) => g && g.classList.toggle("hov", j === i)); candleHover = { label, i };
+    tip.textContent = ""; tip.appendChild(h("strong", c.n ? `avg ${fmt(c.avg)}` : "no data"));
+    tip.appendChild(document.createTextNode(`${tf(c.t)}–${hhmm(c.t + c.w)}`));
+    if (c.n) { tip.appendChild(h("div", `min ${fmt(c.min)} · max ${fmt(c.max)}`)); }
+    tip.style.display = "block";
+    const bw = svg.clientWidth || t.clientWidth, px = 12 + (i + 0.5) / NC * bw;
+    tip.style.left = Math.min(t.clientWidth - tip.offsetWidth, Math.max(0, px - tip.offsetWidth / 2)) + "px";
+  };
+  const hide = () => { tip.style.display = "none"; gs.forEach(g => g && g.classList.remove("hov")); candleHover = null; };
+  cs.forEach((c, i) => {
+    const g = el("g", i === NC - 1 ? { class: "cl" } : {}, svg); gs.push(g);
+    if (c.n) {
+      const x = i * SW + SW / 2;
+      el("line", { class: "cw", x1: x, x2: x, y1: Y(c.max), y2: Y(c.min) + (c.max === c.min ? 0.01 : 0) }, g);
+      el("rect", { class: "cm", x: i * SW + 2, width: SW - 4, y: Y(c.avg) - 1.5, height: 3, rx: 1 }, g);
+    }
+    const hit = el("rect", { x: i * SW, y: 0, width: SW, height: H, fill: "transparent" }, g);
+    hit.addEventListener("pointerenter", () => show(i));
+  });
+  svg.addEventListener("pointerleave", hide);
+  t.appendChild(svg);
+  if (candleHover && candleHover.label === label) requestAnimationFrame(() => show(candleHover.i));
+}
+// history key, value transform, value formatter per tile
+const fmtV = (d, u) => v => v.toFixed(d) + u;
+const CANDLE = {
+  "System clock offset": ["sys_offset", null, fmtSec],
+  "PPS jitter (kernel)": ["pps_noise", null, fmtSec],
+  "PPSP jitter (poller)": ["ppsp_noise", null, fmtSec],
+  "PPS poller": ["ppsp_drop", null, fmtV(1, " % dropped")],
+  "Crystal frequency": ["freq", null, fmtV(3, " ppm")],
+  "Satellites": ["usat", null, fmtV(1, " used")],
+  "NMEA offset (5 min)": ["nmea_median", null, fmtSec],
+  "CPU temperature": ["temp", null, fmtV(1, " °C")],
+  "Under-voltage (24 h)": ["core_v", null, fmtV(4, " V core")],
+};
 function tile(label, value, note, st) {
   const t = h("div", null, "tile"); t.appendChild(h("div", label, "label")); t.appendChild(h("div", value, "value"));
   if (note) t.appendChild(h("div", note, "note"));
   if (st && st[0]) {
     t.dataset.st = st[0];
     const l = h("div", null, "stl"); l.appendChild(h("i")); l.appendChild(document.createTextNode(ST_WORD[st[0]])); t.appendChild(l);
-    t.title = label + " — " + st[1];
+    for (const c of t.children) c.title = label + " — " + st[1];   // not on the tile: it would cover the candle tooltips
   }
+  const cd = CANDLE[label];
+  if (cd && history.length) candles(t, label, candleData(cd[0], cd[1]), cd[2]);
   return t;
 }
 // grade v against ascending limits [good, fair, poor] (v <= limit); bigger is worse
@@ -620,7 +693,7 @@ function renderHistory() {
 const rb = $("rangebtns");
 for (const r of [1, 6, 24, 48]) {
   const b = h("button", r + " h"); b.type = "button"; b.setAttribute("aria-pressed", String(r === rangeH));
-  b.addEventListener("click", () => { rangeH = r; [...rb.children].forEach(x => x.setAttribute("aria-pressed", String(x === b))); renderHistory(); });
+  b.addEventListener("click", () => { rangeH = r; [...rb.children].forEach(x => x.setAttribute("aria-pressed", String(x === b))); renderHistory(); render(); });
   rb.appendChild(b); rb.appendChild(document.createTextNode(" "));
 }
 

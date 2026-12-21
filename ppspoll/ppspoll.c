@@ -23,6 +23,11 @@
 // bracketed by the clock reads before the last low and after the first high read (~260 ns), midpoint
 // taken; dropped if the bracket exceeds -m ns.
 //
+// Lost pulses (GPS outage): the system clock keeps running on chrony's last frequency, so a returning
+// pulse is still within microseconds of the whole second. The cheap ±window at the whole second is
+// therefore tried every second; the expensive wide scan (busy for up to 1.5 s, for a badly-set clock)
+// runs after misses 3-5, then backs off: every 8th miss up to 30, every 30th up to 120, then every 60th.
+//
 // SIGHUP reopens the -l pulse log (for logrotate).
 //
 // Usage: ppspoll [-c cpu] [-g gpio] [-s socket] [-w window_us] [-m max_ns] [-M 0|1] [-l pulses.csv]
@@ -65,6 +70,13 @@ struct sock_sample {           // chrony refclock_sock.c protocol
 #define EDGE_MAX_TICKS 3
 #define NCAL 48
 #define CAL_MAX_W 4           // widest [cnt|clock_gettime|cnt] reading used, ticks
+
+// wide (1.5 s) acquisition scan on this consecutive miss? Narrow whole-second windows otherwise.
+static int wide_due(int m) {
+    if (m < 3) return 0;
+    if (m < 6) return 1;
+    return m % (m < 30 ? 8 : m < 120 ? 30 : 60) == 0;
+}
 
 static volatile sig_atomic_t running = 1, reopen_log = 0;
 static void on_signal(int s) { (void) s; running = 0; }
@@ -215,7 +227,7 @@ int main(int argc, char **argv) {
     static uint64_t ring[RING];
     int sfd = -1;
     int64_t expected = 0;          // expected next edge (ns, CLOCK_REALTIME); 0 = acquiring
-    long n_sent = 0, n_drop = 0, n_miss = 0, n_nosock = 0, n_calfail = 0, n_stall = 0, n_miss_early = 0, n_miss_high = 0;
+    long n_sent = 0, n_drop = 0, n_miss = 0, n_nosock = 0, n_calfail = 0, n_stall = 0, n_miss_early = 0, n_miss_high = 0, n_wide = 0;
     int64_t wake_late_max = 0;
     int consec_miss = 0, dbg_left = 0;
     long n_calfail_found = 0;
@@ -227,7 +239,7 @@ int main(int argc, char **argv) {
 
     while (running) {
         int64_t deadline;
-        if (!expected && consec_miss < 3) {
+        if (!expected && !wide_due(consec_miss)) {
             // the system clock is disciplined, so the edge is at (or within microseconds of) a whole second
             int64_t n = now_ns();
             expected = (n / 1000000000LL + 1) * 1000000000LL;
@@ -242,6 +254,7 @@ int main(int argc, char **argv) {
             deadline = expected + (int64_t) window_us * 1000;
         } else {
             deadline = now_ns() + 1500000000LL;      // wide acquisition: poll up to 1.5 s (with breaks, see below)
+            n_wide++;
         }
         // Find a low level first (the pulse is ~100 ms wide; if we wake inside it, wait for it to end).
         int64_t t = now_ns();
@@ -371,7 +384,7 @@ int main(int argc, char **argv) {
         if (!found && running) {
             n_miss++;
             consec_miss++;
-            expected = 0;                            // re-acquire: next whole second first, wide scan after 3 misses
+            expected = 0;                            // re-acquire: whole-second window; wide scans per wide_due()
         } else if (found) {
             consec_miss = 0;
         }
@@ -380,11 +393,11 @@ int main(int argc, char **argv) {
             // first part kept compatible with clockdash's parser: "mean gap" = mean width of the interval
             // the edge is known to lie in (method 1: one loop iteration; method 0: the clock bracket)
             printf("ppspoll: last 60 s: sent %ld, dropped (gap>%d ns) %ld, missed %ld, socket errors %ld, mean gap %.0f ns, "
-                   "method %s, mean fit residual %.0f ns, edge stalls %ld, calibration failures %ld, missed: early %ld high %ld, max wake lateness %lld us\n",
+                   "method %s, mean fit residual %.0f ns, edge stalls %ld, calibration failures %ld, missed: early %ld high %ld, max wake lateness %lld us, wide scans %ld\n",
                    n_sent, max_ns, n_drop, n_miss, n_nosock, n_sent ? width_sum / n_sent : 0.0,
-                   method ? "fit" : "bracket", n_sent ? resid_sum / n_sent : 0.0, n_stall, n_calfail, n_miss_early, n_miss_high, (long long) (wake_late_max / 1000));
+                   method ? "fit" : "bracket", n_sent ? resid_sum / n_sent : 0.0, n_stall, n_calfail, n_miss_early, n_miss_high, (long long) (wake_late_max / 1000), n_wide);
             if (lf) fflush(lf);
-            n_sent = n_drop = n_miss = n_nosock = n_calfail = n_stall = n_miss_early = n_miss_high = 0;
+            n_sent = n_drop = n_miss = n_nosock = n_calfail = n_stall = n_miss_early = n_miss_high = n_wide = 0;
             wake_late_max = 0;
             width_sum = resid_sum = 0;
             stat_t = tn;
