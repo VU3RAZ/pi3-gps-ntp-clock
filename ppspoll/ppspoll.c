@@ -26,7 +26,8 @@
 // Lost pulses (GPS outage): the system clock keeps running on chrony's last frequency, so a returning
 // pulse is still within microseconds of the whole second. The cheap ±window at the whole second is
 // therefore tried every second; the expensive wide scan (busy for up to 1.5 s, for a badly-set clock)
-// runs after misses 3-5, then backs off: every 8th miss up to 30, every 30th up to 120, then every 60th.
+// runs after misses 10-12, then backs off: every 8th miss up to 30, every 30th up to 120, then every 60th.
+// (Short GPS fades of a few seconds are common here; a wide scan for each was wasted heat on core 3.)
 //
 // SIGHUP reopens the -l pulse log (for logrotate).
 //
@@ -73,8 +74,8 @@ struct sock_sample {           // chrony refclock_sock.c protocol
 
 // wide (1.5 s) acquisition scan on this consecutive miss? Narrow whole-second windows otherwise.
 static int wide_due(int m) {
-    if (m < 3) return 0;
-    if (m < 6) return 1;
+    if (m < 10) return 0;
+    if (m < 13) return 1;
     return m % (m < 30 ? 8 : m < 120 ? 30 : 60) == 0;
 }
 
