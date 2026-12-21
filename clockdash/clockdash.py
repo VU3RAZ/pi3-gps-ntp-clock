@@ -34,10 +34,20 @@ GNSS_LETTER = {0: "G", 1: "S", 2: "E", 3: "C", 4: "I", 5: "J", 6: "R", 7: "I"}
 
 def write_json(path, obj):
     tmp = path + ".tmp"
+    data = json.dumps(obj, separators=(",", ":"))   # dumps uses the C encoder; dump(obj, f) does not
     with open(tmp, "w") as f:
-        json.dump(obj, f, separators=(",", ":"))
+        f.write(data)
     os.chmod(tmp, 0o644)
     os.replace(tmp, path)
+
+
+def pstdev(v):
+    """Population standard deviation in plain floats (statistics.pstdev uses exact fractions: slow)."""
+    n = len(v)
+    if n < 2:
+        return 0.0
+    m = sum(v) / n
+    return (sum((x - m) ** 2 for x in v) / n) ** 0.5
 
 
 def fnum(v):
@@ -143,8 +153,7 @@ class RefclockFollower:
             if len(p) < 9 or p[0].startswith("="):
                 continue
             try:
-                ts = dt.datetime.strptime(f"{p[0]} {p[1][:15]}", "%Y-%m-%d %H:%M:%S.%f").replace(
-                    tzinfo=dt.timezone.utc).timestamp()
+                ts = dt.datetime.fromisoformat(f"{p[0]}T{p[1][:15]}+00:00").timestamp()
                 off = float(p[7])
             except ValueError:
                 continue
@@ -263,7 +272,7 @@ def pulse_noise(samples, since):
     d.sort()
     n = len(d)
     iqr = d[(3 * n) // 4] - d[n // 4]
-    return {"n": n, "robust": iqr / 1.349 / 2 ** 0.5, "sd": statistics.pstdev(d) / 2 ** 0.5}
+    return {"n": n, "robust": iqr / 1.349 / 2 ** 0.5, "sd": pstdev(d) / 2 ** 0.5}
 
 
 def kernel_minus_poller(pps, ppsp):
@@ -291,8 +300,21 @@ class PollerStats:
     def __init__(self):
         self.last_cpu = None          # (wall, jiffies)
         self.minutes = []             # (epoch, sent, dropped, missed, sockerr, gap_ns) — last 15
+        self.pid = None
+        self.others = []
+        self.others_t = 0.0
 
     def _pid(self):
+        if self.pid:
+            try:
+                if open(f"/proc/{self.pid}/comm").read().strip() == "ppspoll":
+                    return self.pid
+            except OSError:
+                pass
+        self.pid = self._find_pid()
+        return self.pid
+
+    def _find_pid(self):
         for d in os.listdir("/proc"):
             if d.isdigit():
                 try:
@@ -320,6 +342,24 @@ class PollerStats:
                 rows.append((t, sent, dropped, missed, sockerr, gap, maxgap))
         self.minutes = rows[-15:]
 
+    def _others(self, pid):
+        others = []
+        for d in os.listdir("/proc"):
+            if d.isdigit() and int(d) != pid:
+                try:
+                    st = open(f"/proc/{d}/stat").read().rsplit(")", 1)[1].split()
+                    comm = open(f"/proc/{d}/comm").read().strip()
+                    if int(st[1]) == 2 or int(st[36]) != 3:      # kernel thread, or last ran elsewhere
+                        continue
+                    allowed = next((ln.split()[1] for ln in open(f"/proc/{d}/status") if ln.startswith("Cpus_allowed_list")), "")
+                    if allowed == "0-3" and comm in ("systemd", "init"):
+                        continue
+                    if "3" in cpulist(allowed):
+                        others.append(comm)
+                except (OSError, IndexError, ValueError):
+                    pass
+        return sorted(set(others))
+
     def snapshot(self):
         pid = self._pid()
         snap = {"running": pid is not None}
@@ -338,23 +378,11 @@ class PollerStats:
                         snap["cpus_allowed"] = line.split()[1]
             except (OSError, IndexError, ValueError):
                 pass
-        # other tasks currently allowed on the poller's core
-        others = []
-        for d in os.listdir("/proc"):
-            if d.isdigit() and int(d) != pid:
-                try:
-                    st = open(f"/proc/{d}/stat").read().rsplit(")", 1)[1].split()
-                    comm = open(f"/proc/{d}/comm").read().strip()
-                    if int(st[1]) == 2 or int(st[36]) != 3:      # kernel thread, or last ran elsewhere
-                        continue
-                    allowed = next((ln.split()[1] for ln in open(f"/proc/{d}/status") if ln.startswith("Cpus_allowed_list")), "")
-                    if allowed == "0-3" and comm in ("systemd", "init"):
-                        continue
-                    if "3" in cpulist(allowed):
-                        others.append(comm)
-                except (OSError, IndexError, ValueError):
-                    pass
-        snap["others_on_core3"] = sorted(set(others))
+        # other tasks currently allowed on the poller's core (full /proc scan: once a minute)
+        if time.monotonic() - self.others_t >= 60:
+            self.others_t = time.monotonic()
+            self.others = self._others(pid)
+        snap["others_on_core3"] = self.others
         m = self.minutes
         snap["minutes"] = [{"t": r[0], "sent": r[1], "dropped": r[2], "missed": r[3], "sockerr": r[4], "gap_ns": r[5]} for r in m]
         if m:
@@ -390,7 +418,7 @@ def stats(vals):
         return None
     s = sorted(vals)
     n = len(s)
-    return {"n": n, "mean": statistics.fmean(s), "sd": statistics.pstdev(s) if n > 1 else 0.0,
+    return {"n": n, "mean": sum(s) / n, "sd": pstdev(s),
             "median": s[n // 2], "p5": s[int(n * 0.05)], "p95": s[min(n - 1, int(n * 0.95))],
             "min": s[0], "max": s[-1]}
 
