@@ -1,0 +1,7 @@
+[Unit]
+Description=Save the GPS receiver's navigation database (if it has a good fix)
+After=gpsd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ubx-navdb save

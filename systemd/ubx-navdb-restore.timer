@@ -1,0 +1,9 @@
+[Unit]
+Description=Check every 5 min whether the GPS receiver needs its database back (boot, GPS power loss)
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

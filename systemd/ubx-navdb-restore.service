@@ -1,0 +1,9 @@
+[Unit]
+Description=Restore the GPS receiver's navigation database if it has no fix
+Wants=gpsd.service
+After=gpsd.service chrony.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ubx-navdb restore
+TimeoutStartSec=180

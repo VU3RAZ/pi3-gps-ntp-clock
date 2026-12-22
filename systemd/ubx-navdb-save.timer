@@ -1,0 +1,10 @@
+[Unit]
+Description=Save the GPS navigation database hourly
+
+[Timer]
+OnBootSec=20min
+OnUnitActiveSec=1h
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

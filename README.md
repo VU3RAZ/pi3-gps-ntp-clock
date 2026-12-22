@@ -88,6 +88,7 @@ logrotate/chrony               daily, keep 2 (fits the tmpfs)
 logrotate/ppspoll              daily rotation of ppspoll's per-pulse log in /run (keep 2, compressed; SIGHUP reopens)
 systemd/gpsd-watchdog.*, sbin/gpsd-watchdog   restart gpsd if chrony's NMEA reach drops to 0
 clockdash/                     the web dashboard (collector + page + lighttpd alias + install.sh)
+systemd/ubx-navdb-*, sbin/ubx-navdb   optional: save the receiver's navigation database hourly, restore it after a cold start
 tools/pi-thermal-log*          optional 1-minute CSV logger of temperature/throttling/chrony state
                                (stops itself after the epoch written in /var/lib/pi-thermal.stop, if present)
 tools/rc.local.snippet         'performance' CPU governor
@@ -139,6 +140,16 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    apt install lighttpd
    cd clockdash && sh install.sh     # then open http://<pi>/clock/
    ```
+
+8. **Navigation database save and restore (optional, fast first fix).** Without a working backup cell on the GPS board, every power-up is a cold start: 10+ minutes to a fix with a weak antenna, and BeiDou may not come back at all. `ubx-navdb` reads the receiver's own database (UBX-MGA-DBD: almanac, ephemeris, ionosphere for every system it tracks) every hour while it has a good fix. When the receiver has no fix it sends back the time from chrony, the last position and that database. Measured here: a cold start went from 10+ minutes to a 3D fix in 18 s. It talks through gpsd, so gpsd keeps running. No u-blox account is needed. (u-blox's AssistNow service now requires UBX-SEC-UNIQID, which ROM firmware 2.01 does not have.)
+   ```sh
+   sudo install -m 755 sbin/ubx-navdb /usr/local/sbin/
+   sudo install -m 644 systemd/ubx-navdb-* /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo ubx-navdb save && sudo ubx-navdb status
+   sudo systemctl enable --now ubx-navdb-save.timer ubx-navdb-restore.timer
+   ```
+   The database only holds systems the receiver is tracking when it is saved: a system it has never acquired (BeiDou after a long outage, say) still has to be found once on its own.
 
 ### Calibrating the offsets
 Both offsets in `chrony.conf` are specific to this hardware and setup. Don't copy them blindly.

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Save and restore a u-blox receiver's navigation database (our own AssistNow).
+
+  ubx-navdb save      if the receiver has a good 3D fix, read its database
+                      (almanac, ephemeris, ionosphere/UTC for every system it
+                      tracks) with UBX-MGA-DBD and keep it, with the position.
+  ubx-navdb restore   if the receiver has no fix (it lost its memory, e.g. a
+                      dead backup cell), send it the time from chrony
+                      (MGA-INI-TIME_UTC), the saved position (MGA-INI-POS_LLH)
+                      and the saved database. A cold start then becomes a warm
+                      or near-hot start.
+  ubx-navdb status    show what is saved and what the receiver is doing.
+
+Talks to the receiver through gpsd (raw watch + control socket), so gpsd keeps
+running. Needs root (gpsd's control socket). Files: /var/lib/ubx-navdb/.
+Written for a NEO-M8 with ROM firmware 2.01 (protocol 15); works on later M8s.
+"""
+import argparse, json, os, socket, struct, subprocess, sys, time
+from datetime import datetime, timezone
+
+STATE_DIR = "/var/lib/ubx-navdb"
+DB = os.path.join(STATE_DIR, "navdb.ubx")
+META = os.path.join(STATE_DIR, "navdb.json")
+DEVICE = "/dev/serial0"
+CTL = "/run/gpsd.sock"
+GNSS = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 5: "QZSS", 6: "GLONASS"}
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def ubx(cls, mid, payload=b""):
+    body = bytes((cls, mid)) + struct.pack("<H", len(payload)) + payload
+    a = b = 0
+    for c in body:
+        a = (a + c) & 0xFF
+        b = (b + a) & 0xFF
+    return b"\xb5\x62" + body + bytes((a, b))
+
+
+class Receiver:
+    """UBX in and out through gpsd."""
+
+    def __init__(self, device=DEVICE):
+        self.device = device
+        self.w = socket.create_connection(("127.0.0.1", 2947), timeout=5)
+        self.w.settimeout(0.1)
+        self.w.sendall(b'?WATCH={"enable":true,"raw":2}\n')
+        self.buf = b""
+        self.drain(0.5)
+
+    def close(self):
+        self.w.close()
+
+    def send(self, frame):
+        c = socket.socket(socket.AF_UNIX)
+        c.settimeout(5)
+        c.connect(CTL)
+        c.sendall(b"&" + self.device.encode() + b"=" + frame.hex().encode() + b"\n")
+        reply = c.recv(64)
+        c.close()
+        if not reply.startswith(b"OK"):
+            raise RuntimeError("gpsd refused the write: %r" % reply)
+
+    def _read(self):
+        try:
+            data = self.w.recv(65536)
+        except socket.timeout:
+            return False
+        if not data:
+            raise RuntimeError("gpsd closed the connection")
+        self.buf += data
+        return True
+
+    def frames(self):
+        """Yield complete, checksum-valid UBX frames from the buffer."""
+        while True:
+            i = self.buf.find(b"\xb5\x62")
+            if i < 0:
+                self.buf = self.buf[-1:]
+                return
+            self.buf = self.buf[i:]
+            if len(self.buf) < 8:
+                return
+            n = struct.unpack_from("<H", self.buf, 4)[0]
+            if n > 4096:
+                self.buf = self.buf[2:]
+                continue
+            if len(self.buf) < 8 + n:
+                return
+            f = self.buf[:8 + n]
+            if ubx(f[2], f[3], f[6:6 + n]) != f:   # JSON text, noise: skip on
+                self.buf = self.buf[2:]
+                continue
+            self.buf = self.buf[8 + n:]
+            yield f
+
+    def drain(self, t):
+        end = time.monotonic() + t
+        while time.monotonic() < end:
+            self._read()
+        self.buf = b""
+
+    def wait(self, cls, mid, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self._read()
+            for f in self.frames():
+                if f[2] == cls and f[3] == mid:
+                    return f[6:-2]
+        return None
+
+    def poll(self, cls, mid, timeout=2.0, tries=2):
+        for _ in range(tries):
+            self.send(ubx(cls, mid))
+            p = self.wait(cls, mid, timeout)
+            if p is not None:
+                return p
+        return None
+
+    def collect(self, cls, mid, quiet=1.0, limit=15.0):
+        """All cls/mid frames until `quiet` s pass without one."""
+        out, end = [], time.monotonic() + limit
+        last = time.monotonic()
+        while time.monotonic() < end and time.monotonic() - last < quiet:
+            self._read()
+            for f in self.frames():
+                if f[2] == cls and f[3] == mid:
+                    out.append(f)
+                    last = time.monotonic()
+        return out
+
+
+def nav_pvt(rx):
+    p = rx.poll(0x01, 0x07)
+    if p is None or len(p) < 40:
+        return None
+    lon, lat, height = struct.unpack_from("<iii", p, 24)
+    return {"fix": p[20], "ok": bool(p[21] & 1), "sv": p[23],
+            "lat": lat * 1e-7, "lon": lon * 1e-7, "alt": height / 1000.0}
+
+
+def used_by_gnss(rx):
+    p = rx.poll(0x01, 0x35)
+    if not p:
+        return {}
+    used, tracked = {}, {}
+    for k in range(p[5]):
+        o = 8 + 12 * k
+        g, cno, flags = p[o], p[o + 2], struct.unpack_from("<I", p, o + 8)[0]
+        name = GNSS.get(g, str(g))
+        if cno:
+            tracked[name] = tracked.get(name, 0) + 1
+        if flags & 0x08:
+            used[name] = used.get(name, 0) + 1
+    return {"used": used, "tracked": tracked}
+
+
+def good_fix(pvt, min_sv):
+    return pvt and pvt["fix"] == 3 and pvt["ok"] and pvt["sv"] >= min_sv
+
+
+# ---------------------------------------------------------------- save
+def cmd_save(rx, args):
+    pvt = nav_pvt(rx)
+    if not good_fix(pvt, args.min_sv):
+        log("no good 3D fix (%s), not saving" % (pvt and "fix %d, %d SV" % (pvt["fix"], pvt["sv"])))
+        return 0
+    sats = used_by_gnss(rx)
+    rx.send(ubx(0x13, 0x80))
+    frames = rx.collect(0x13, 0x80)
+    if len(frames) < 10:
+        log("receiver returned only %d MGA-DBD messages, not saving" % len(frames))
+        return 1
+    os.makedirs(STATE_DIR, exist_ok=True)
+    data = b"".join(frames)
+    tmp = DB + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, DB)
+    meta = {"saved": time.time(), "messages": len(frames), "bytes": len(data),
+            "lat": round(pvt["lat"], 5), "lon": round(pvt["lon"], 5),
+            "alt": round(pvt["alt"], 1), "sv": pvt["sv"], **sats}
+    with open(META + ".tmp", "w") as f:
+        json.dump(meta, f)
+    os.replace(META + ".tmp", META)
+    log("saved %d messages (%d bytes); in use: %s" % (len(frames), len(data),
+        ", ".join("%s %d" % kv for kv in sorted(sats.get("used", {}).items())) or "?"))
+    return 0
+
+
+# ---------------------------------------------------------------- restore
+def chrony_time_accuracy():
+    """Seconds of uncertainty in the system clock, or None if not synced."""
+    try:
+        out = subprocess.run(["chronyc", "-c", "tracking"], capture_output=True,
+                             text=True, timeout=5).stdout.strip().split(",")
+        if out[13] == "Not synchronised" or out[0] == "00000000":
+            return None
+        delay, disp = float(out[10]), float(out[11])
+        return abs(float(out[4])) + delay / 2 + disp
+    except Exception:
+        return None
+
+
+def ini_time_utc(acc):
+    t = time.time()
+    d = datetime.fromtimestamp(int(t), timezone.utc)
+    ns = int((t - int(t)) * 1e9)
+    acc = max(acc, 0.001)
+    p = struct.pack("<BBBbHBBBBBBIHHI", 0x10, 0, 0, -128, d.year, d.month, d.day,
+                    d.hour, d.minute, d.second, 0, ns, int(acc), 0,
+                    int((acc - int(acc)) * 1e9))
+    return ubx(0x13, 0x40, p)
+
+
+def ini_pos_llh(meta, acc_m):
+    p = struct.pack("<BBHiiiI", 0x01, 0, 0, int(meta["lat"] * 1e7),
+                    int(meta["lon"] * 1e7), int(meta["alt"] * 100), int(acc_m * 100))
+    return ubx(0x13, 0x40, p)
+
+
+def split(data):
+    out, i = [], 0
+    while i + 8 <= len(data):
+        n = struct.unpack_from("<H", data, i + 4)[0]
+        f = data[i:i + 8 + n]
+        if f[:2] != b"\xb5\x62" or ubx(f[2], f[3], f[6:6 + n]) != f:
+            raise ValueError("saved database is damaged at byte %d" % i)
+        out.append(f)
+        i += 8 + n
+    return out
+
+
+def cmd_restore(rx, args):
+    pvt = nav_pvt(rx)
+    if good_fix(pvt, 4) and not args.force:
+        log("receiver already has a 3D fix (%d SV), nothing to restore" % pvt["sv"])
+        return 0
+
+    meta, frames = None, []
+    try:
+        meta = json.load(open(META))
+        age_d = (time.time() - meta["saved"]) / 86400
+        if age_d > args.max_age:
+            log("saved database is %.0f days old, sending time and position only" % age_d)
+        else:
+            frames = split(open(DB, "rb").read())
+    except FileNotFoundError:
+        log("no saved database yet, sending time only")
+
+    # Time first. Wait for chrony (network time at boot) up to --wait seconds.
+    acc, end = chrony_time_accuracy(), time.monotonic() + args.wait
+    while acc is None and time.monotonic() < end:
+        time.sleep(2)
+        acc = chrony_time_accuracy()
+    msgs = []
+    if acc is not None:
+        msgs.append(("time", ini_time_utc(acc + args.time_margin)))
+    else:
+        log("system clock not synchronised, not sending time")
+    if meta:
+        msgs.append(("position", ini_pos_llh(meta, args.pos_acc)))
+    msgs += [("database", f) for f in frames]
+    if not msgs:
+        return 1
+
+    # Ask for MGA-ACK on each message (in RAM; original setting put back).
+    navx5 = rx.poll(0x06, 0x23)
+    acks = False
+    if navx5 and len(navx5) >= 18:
+        p = bytearray(navx5)
+        struct.pack_into("<H", p, 2, struct.unpack_from("<H", p, 2)[0] | 0x0400)
+        p[17] = 1
+        rx.send(ubx(0x06, 0x23, bytes(p)))
+        acks = rx.wait(0x05, 0x01, 1.5) is not None
+
+    result = {}
+    for kind, f in msgs:
+        rx.send(f)
+        r = result.setdefault(kind, [0, 0, 0])   # accepted, rejected, no answer
+        a = rx.wait(0x13, 0x60, 0.5) if acks else None
+        if a is None:
+            r[2] += 1
+            if not acks:
+                time.sleep(0.02)
+        elif a[0] == 1:
+            r[0] += 1
+        else:
+            r[1] += 1
+    if navx5:
+        rx.send(ubx(0x06, 0x23, navx5))
+        rx.wait(0x05, 0x01, 1.5)
+
+    for kind, (ok, bad, none) in result.items():
+        log("%-8s sent %3d: %d accepted, %d rejected, %d unanswered" % (kind, ok + bad + none, ok, bad, none))
+    if meta:
+        log("database from %s, %.1f h old" % (
+            datetime.fromtimestamp(meta["saved"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            (time.time() - meta["saved"]) / 3600))
+    return 0
+
+
+# ---------------------------------------------------------------- status
+def cmd_status(rx, args):
+    try:
+        meta = json.load(open(META))
+        log("saved: %s (%.1f h ago), %d messages; in use then: %s" % (
+            datetime.fromtimestamp(meta["saved"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            (time.time() - meta["saved"]) / 3600, meta["messages"],
+            ", ".join("%s %d" % kv for kv in sorted(meta.get("used", {}).items()))))
+    except FileNotFoundError:
+        log("saved: nothing yet")
+    pvt = nav_pvt(rx)
+    log("receiver now: %s" % (pvt and "fix %d, %d SV" % (pvt["fix"], pvt["sv"])))
+    s = used_by_gnss(rx)
+    log("tracked: %s" % (", ".join("%s %d" % kv for kv in sorted(s.get("tracked", {}).items())) or "none"))
+    log("used:    %s" % (", ".join("%s %d" % kv for kv in sorted(s.get("used", {}).items())) or "none"))
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("command", choices=("save", "restore", "status"))
+    ap.add_argument("--device", default=DEVICE)
+    ap.add_argument("--min-sv", type=int, default=6, help="save: satellites needed (default 6)")
+    ap.add_argument("--force", action="store_true", help="restore even if the receiver has a fix")
+    ap.add_argument("--wait", type=float, default=90, help="restore: seconds to wait for chrony")
+    ap.add_argument("--max-age", type=float, default=30, help="restore: days a saved database stays usable")
+    ap.add_argument("--pos-acc", type=float, default=100, help="restore: position accuracy to claim, m")
+    ap.add_argument("--time-margin", type=float, default=0.01, help="restore: extra time uncertainty, s")
+    args = ap.parse_args()
+    rx = Receiver(args.device)
+    try:
+        return {"save": cmd_save, "restore": cmd_restore, "status": cmd_status}[args.command](rx, args)
+    finally:
+        rx.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
