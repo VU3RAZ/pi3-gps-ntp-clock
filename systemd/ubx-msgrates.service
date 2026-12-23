@@ -1,0 +1,13 @@
+[Unit]
+Description=Cut the GPS receiver's periodic UBX output to the minimum (after gpsd configures it)
+After=gpsd.service
+PartOf=gpsd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ubx-msgrates
+TimeoutStartSec=150
+
+[Install]
+WantedBy=gpsd.service

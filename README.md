@@ -89,6 +89,7 @@ logrotate/ppspoll              daily rotation of ppspoll's per-pulse log in /run
 systemd/gpsd-watchdog.*, sbin/gpsd-watchdog   restart gpsd if chrony's NMEA reach drops to 0
 clockdash/                     the web dashboard (collector + page + lighttpd alias + install.sh)
 systemd/ubx-navdb-*, sbin/ubx-navdb   optional: save the receiver's navigation database hourly, restore it after a cold start
+systemd/ubx-msgrates.service, sbin/ubx-msgrates   cut the receiver's UBX output to NAV-PVT + NAV-TIMEGPS (1 Hz), NAV-SAT every 10 s, after gpsd configures it
 tools/pi-thermal-log*          optional 1-minute CSV logger of temperature/throttling/chrony state
                                (stops itself after the epoch written in /var/lib/pi-thermal.stop, if present)
 tools/rc.local.snippet         'performance' CPU governor
@@ -150,6 +151,13 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    sudo systemctl enable --now ubx-navdb-save.timer ubx-navdb-restore.timer
    ```
    The database only holds systems the receiver is tracking when it is saved: a system it has never acquired (BeiDou after a long outage, say) still has to be found once on its own.
+
+9. **Minimal receiver output (steadier NMEA refclock).** gpsd turns on its own set of UBX messages whenever it identifies the receiver (about 650 bytes a second). NAV-SAT alone is ~400 bytes, ~35 ms on the wire at 115200 baud, and whether gpsd stamps the second before or after it depends on which side of the second the receiver's free-running clock sits: the NMEA refclock then jumps between two levels ~40 ms apart every ~25 min. `ubx-msgrates` runs after each gpsd start and keeps only NAV-PVT and NAV-TIMEGPS every second and NAV-SAT every 10 s (for the dashboard's sky view). gpsd's `-b` would also stop the reconfiguring, but it blocks client writes, which `ubx-navdb` needs.
+   ```sh
+   sudo install -m 755 sbin/ubx-msgrates /usr/local/sbin/
+   sudo install -m 644 systemd/ubx-msgrates.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now ubx-msgrates.service
+   ```
 
 ### Calibrating the offsets
 Both offsets in `chrony.conf` are specific to this hardware and setup. Don't copy them blindly.
