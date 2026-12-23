@@ -100,7 +100,7 @@ class Gpsd(threading.Thread):
     def poll_sky(self):
         """Ask the receiver for UBX-NAV-SAT every SKY_POLL s, half-way through the second.
 
-        The receiver no longer sends NAV-SAT on its own (sbin/ubx-msgrates): sent right after
+        The receiver no longer sends NAV-SAT on its own (sbin/ubx-config): sent right after
         the epoch's time messages, its ~400 bytes made gpsd stamp some seconds ~35 ms late.
         A poll answered mid-second keeps it well clear of them; gpsd still turns the reply
         into the SKY report read above. Needs root (gpsd's control socket)."""

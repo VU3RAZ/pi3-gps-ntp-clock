@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the GPS receiver's configuration every 5 minutes (catches a power cycle)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

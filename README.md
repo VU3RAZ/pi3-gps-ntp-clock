@@ -89,7 +89,7 @@ logrotate/ppspoll              daily rotation of ppspoll's per-pulse log in /run
 systemd/gpsd-watchdog.*, sbin/gpsd-watchdog   restart gpsd if chrony's NMEA reach drops to 0
 clockdash/                     the web dashboard (collector + page + lighttpd alias + install.sh)
 systemd/ubx-navdb-*, sbin/ubx-navdb   optional: save the receiver's navigation database hourly, restore it after a cold start
-systemd/ubx-msgrates.service, sbin/ubx-msgrates   cut the receiver's UBX output to NAV-PVT + NAV-TIMEGPS (1 Hz) after gpsd configures it (clockdash polls NAV-SAT itself)
+systemd/ubx-config.*, sbin/ubx-config   keep the receiver configured (messages, timing settings, GNSS); re-applied after gpsd starts and every 5 min
 tools/pi-thermal-log*          optional 1-minute CSV logger of temperature/throttling/chrony state
                                (stops itself after the epoch written in /var/lib/pi-thermal.stop, if present)
 tools/rc.local.snippet         'performance' CPU governor
@@ -152,11 +152,16 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    ```
    The database only holds systems the receiver is tracking when it is saved: a system it has never acquired (BeiDou after a long outage, say) still has to be found once on its own.
 
-9. **Minimal receiver output (steadier NMEA refclock).** gpsd turns on its own set of UBX messages whenever it identifies the receiver (about 650 bytes a second). NAV-SAT alone is ~400 bytes, ~35 ms on the wire at 115200 baud, and whether gpsd stamps the second before or after it depends on which side of the second the receiver's free-running clock sits: the NMEA refclock then jumps between two levels ~40 ms apart every ~25 min. `ubx-msgrates` runs after each gpsd start and keeps only NAV-PVT and NAV-TIMEGPS every second. The dashboard asks for NAV-SAT itself every 10 s, half-way through the second, so its satellite view stays. gpsd's `-b` would also stop the reconfiguring, but it blocks client writes, which `ubx-navdb` needs.
+9. **Keep the receiver configured (`ubx-config`).** The board's backup cell is dead, the ROM firmware only gets its settings back from the board's EEPROM, and gpsd turns on its own UBX messages (about 650 bytes a second) whenever it identifies the receiver. `ubx-config` checks every setting this clock relies on after each gpsd start and every 5 minutes, re-applies whatever differs and saves it to BBR/flash/EEPROM; matching settings are left alone.
+   - Messages: only NAV-PVT and NAV-TIMEGPS every second; all NMEA off (gpsd makes its own). NAV-SAT (~400 bytes, ~35 ms at 115200 baud) right after the time messages made gpsd stamp some seconds ~35 ms late, so the NMEA refclock jumped between two levels; clockdash polls NAV-SAT itself, mid-second, for the sky view.
+   - Navigation: stationary model, static hold 20 cm/s, up to 32 satellites, SBAS for corrections but not ranging, GPS + BeiDou (+ QZSS), GLONASS off.
+   - Time pulse: 1 Hz, 100 ms, rising edge, UTC, cable delay 1 ns, only with a fix.
+   The reference values are in the script: change them there for another receiver or antenna. gpsd's `-b` would also stop the reconfiguring, but it blocks client writes, which `ubx-navdb` and `ubx-config` need.
    ```sh
-   sudo install -m 755 sbin/ubx-msgrates /usr/local/sbin/
-   sudo install -m 644 systemd/ubx-msgrates.service /etc/systemd/system/
-   sudo systemctl daemon-reload && sudo systemctl enable --now ubx-msgrates.service
+   sudo install -m 755 sbin/ubx-config /usr/local/sbin/
+   sudo install -m 644 systemd/ubx-config.service systemd/ubx-config.timer /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo ubx-config --check
+   sudo systemctl enable --now ubx-config.service ubx-config.timer
    ```
 
 ### Calibrating the offsets

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Keep the u-blox receiver configured the way this clock needs it.
+
+The GY-GPSV board's backup cell is dead and ROM firmware loads its settings from the
+board's EEPROM only if that worked, and gpsd turns on its own UBX messages whenever it
+identifies the receiver. So check the settings below after every gpsd start and every
+5 minutes (ubx-config.service / .timer); re-apply what differs and save to
+BBR/flash/EEPROM. Settings that already match are not touched (no fix lost).
+
+Messages (UART1): NAV-PVT and NAV-TIMEGPS every second, nothing else. NAV-SAT (~400 bytes)
+right after the time messages made gpsd stamp some seconds ~35 ms late; clockdash polls it
+mid-second for the sky view instead. All NMEA off (gpsd makes its own from UBX).
+Navigation: stationary model, static hold 20 cm/s, up to 32 satellites in the solution,
+SBAS for corrections but not ranging, GPS + BeiDou (+ QZSS), GLONASS off.
+Time pulse: 1 Hz, 100 ms, rising edge, UTC, antenna cable delay 1 ns, only with a fix.
+
+Talks to the receiver through gpsd (raw watch + control socket); needs root.
+  ubx-config          check, fix and save if needed
+  ubx-config --check  report only
+"""
+import argparse, json, socket, struct, sys, time
+
+DEVICE = "/dev/serial0"
+CTL = "/run/gpsd.sock"
+
+# UART1 output rate per (class, id): 0 = off, n = every n navigation epochs
+RATES = {(0x01, 0x07): 1, (0x01, 0x20): 1,                       # NAV-PVT, NAV-TIMEGPS
+         (0x01, 0x35): 0, (0x01, 0x01): 0, (0x01, 0x11): 0,      # NAV-SAT, -POSECEF, -VELECEF
+         (0x01, 0x04): 0, (0x01, 0x03): 0, (0x01, 0x06): 0,      # NAV-DOP, -STATUS, -SOL
+         (0x01, 0x30): 0, (0x01, 0x21): 0, (0x01, 0x22): 0,      # NAV-SVINFO, -TIMEUTC, -CLOCK
+         (0x0d, 0x01): 0,                                        # TIM-TP
+         **{(0xf0, i): 0 for i in (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x08, 0x09)}}  # NMEA
+
+# Reference payloads, read from the receiver on 2026-12-23 after configuring it
+NAV5 = bytes.fromhex("ffff020300000000102700000500fa00fa0064002c01143c00000000c800000000000000")
+NAVX5 = bytes.fromhex("0000ffff1f00000003020320060000010000dc060000000001010000006464000001100000000000")
+SBAS = bytes.fromhex("0102030080110000")
+TP5 = bytes.fromhex("000000000100000040420f0040420f0000000000a08601000000000077000000")
+GNSS = bytes.fromhex("00202005000810000100010101010300010001010302100001000101050003000100010106080e0000000101")
+
+
+def ubx(cls, mid, payload=b""):
+    body = bytes((cls, mid)) + struct.pack("<H", len(payload)) + payload
+    a = b = 0
+    for c in body:
+        a = (a + c) & 0xFF
+        b = (b + a) & 0xFF
+    return b"\xb5\x62" + body + bytes((a, b))
+
+
+class Receiver:
+    def __init__(self):
+        self.w = socket.create_connection(("127.0.0.1", 2947), timeout=5)
+        self.w.settimeout(0.1)
+        self.w.sendall(b'?WATCH={"enable":true,"raw":2}\n')
+        self.buf = b""
+
+    def send(self, frame):
+        c = socket.socket(socket.AF_UNIX)
+        c.settimeout(5)
+        c.connect(CTL)
+        c.sendall(b"&" + DEVICE.encode() + b"=" + frame.hex().encode() + b"\n")
+        reply = c.recv(64)
+        c.close()
+        if not reply.startswith(b"OK"):
+            raise RuntimeError("gpsd refused the write: %r" % reply)
+
+    def frames(self, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                data = self.w.recv(65536)
+                if not data:
+                    raise RuntimeError("gpsd closed the connection")
+                self.buf += data
+            except socket.timeout:
+                pass
+            while True:
+                i = self.buf.find(b"\xb5\x62")
+                if i < 0:
+                    self.buf = self.buf[-1:]
+                    break
+                self.buf = self.buf[i:]
+                if len(self.buf) < 8:
+                    break
+                n = struct.unpack_from("<H", self.buf, 4)[0]
+                if n > 4096:
+                    self.buf = self.buf[2:]
+                    continue
+                if len(self.buf) < 8 + n:
+                    break
+                f = self.buf[:8 + n]
+                if ubx(f[2], f[3], f[6:6 + n]) != f:
+                    self.buf = self.buf[2:]
+                    continue
+                self.buf = self.buf[8 + n:]
+                yield f
+
+    def poll(self, mid, arg=b"", tries=3):
+        """Poll CFG-<mid>; for CFG-MSG pass (class, id) as arg."""
+        for _ in range(tries):
+            self.send(ubx(0x06, mid, arg))
+            for f in self.frames(1.5):
+                if f[2] == 0x06 and f[3] == mid and (mid != 0x01 or f[6:8] == arg):
+                    return f[6:-2]
+        raise RuntimeError("no reply to CFG poll 0x%02x %s" % (mid, arg.hex()))
+
+    def set(self, mid, payload, tries=3):
+        for _ in range(tries):
+            self.send(ubx(0x06, mid, payload))
+            for f in self.frames(1.5):
+                if f[2] == 0x05 and f[6:8] == bytes((0x06, mid)):
+                    if f[3] == 1:
+                        return
+                    raise RuntimeError("receiver refused CFG 0x%02x (NAK)" % mid)
+        raise RuntimeError("no ACK for CFG 0x%02x" % mid)
+
+
+def wait_for_receiver(limit=90):
+    """Wait until gpsd has identified the u-blox (it reconfigures it then), plus a margin."""
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        try:
+            s = socket.create_connection(("127.0.0.1", 2947), timeout=5)
+            s.sendall(b'?WATCH={"enable":true,"json":true}\n')
+            f = s.makefile("r", errors="replace")
+            t = time.monotonic() + 5
+            while time.monotonic() < t:
+                line = f.readline()
+                if not line:
+                    break
+                d = json.loads(line) if line.startswith("{") else {}
+                devs = d.get("devices") or ([d] if d.get("class") == "DEVICE" else [])
+                if any(x.get("driver") == "u-blox" for x in devs):
+                    s.close()
+                    time.sleep(5)
+                    return True
+            s.close()
+        except (OSError, ValueError):
+            pass
+        time.sleep(5)
+    return False
+
+
+def gnss_enabled(p):
+    return {p[4 + 8 * k]: p[4 + 8 * k + 4] & 1 for k in range(p[3])}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Keep the u-blox receiver's configuration")
+    ap.add_argument("--check", action="store_true", help="report differences, change nothing")
+    a = ap.parse_args()
+    if not wait_for_receiver():
+        print("ubx-config: gpsd has not identified a u-blox receiver; will retry")
+        return 0
+    rx = Receiver()
+    fixes = []   # (description, mid, payload)
+
+    for (c, i), want in RATES.items():
+        p = rx.poll(0x01, bytes((c, i)))
+        if len(p) == 8 and p[3] != want:
+            fixes.append(("msg %02x-%02x rate %d -> %d" % (c, i, p[3], want), 0x01, bytes((c, i, want))))
+
+    p = rx.poll(0x24)
+    if p[2] != NAV5[2] or p[22] != NAV5[22]:
+        fixes.append(("NAV5 dynModel %d staticHold %d -> %d, %d" % (p[2], p[22], NAV5[2], NAV5[22]),
+                      0x24, struct.pack("<H", 0x0041) + NAV5[2:]))
+    p = rx.poll(0x23)
+    if p[11] != NAVX5[11]:
+        fixes.append(("NAVX5 maxSVs %d -> %d" % (p[11], NAVX5[11]),
+                      0x23, NAVX5[:2] + struct.pack("<HI", 0x0004, 0) + NAVX5[8:]))
+    p = rx.poll(0x16)
+    if p[:2] != SBAS[:2]:
+        fixes.append(("SBAS mode/usage %s -> %s" % (p[:2].hex(), SBAS[:2].hex()), 0x16, SBAS))
+    p = rx.poll(0x31, b"\x00")
+    if p != TP5:
+        fixes.append(("TP5 time pulse (cable delay %d ns) -> reference" % struct.unpack_from("<h", p, 4)[0], 0x31, TP5))
+    p = rx.poll(0x3e)
+    if gnss_enabled(p) != gnss_enabled(GNSS):
+        fixes.append(("GNSS %s -> %s" % (gnss_enabled(p), gnss_enabled(GNSS)), 0x3e, GNSS))
+
+    if not fixes:
+        print("ubx-config: receiver configuration OK")
+        return 0
+    for d, _, _ in fixes:
+        print("ubx-config: %s%s" % ("differs: " if a.check else "", d))
+    if a.check:
+        return 1
+    # GNSS last: changing it restarts tracking (the fix drops for a few seconds)
+    for d, mid, payload in sorted(fixes, key=lambda x: x[1] == 0x3e):
+        rx.set(mid, payload)
+    rx.set(0x09, struct.pack("<IIIB", 0, 0x1F1F, 0, 0x17))   # save to BBR, flash, EEPROM, SPI flash
+    print("ubx-config: %d setting(s) re-applied and saved" % len(fixes))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError) as e:
+        print("ubx-config: %s" % e)
+        sys.exit(1)

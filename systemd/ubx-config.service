@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the GPS receiver's configuration and re-apply it if lost (after gpsd configures it)
+After=gpsd.service
+Wants=gpsd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ubx-config
+TimeoutStartSec=180
+
+[Install]
+WantedBy=gpsd.service
