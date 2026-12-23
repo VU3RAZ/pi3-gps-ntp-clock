@@ -58,6 +58,9 @@ def fnum(v):
 
 
 # ---------------------------------------------------------------- gpsd
+SKY_POLL = 10   # s between NAV-SAT polls
+
+
 class Gpsd(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
@@ -93,6 +96,28 @@ class Gpsd(threading.Thread):
             except OSError:
                 pass
             time.sleep(5)
+
+    def poll_sky(self):
+        """Ask the receiver for UBX-NAV-SAT every SKY_POLL s, half-way through the second.
+
+        The receiver no longer sends NAV-SAT on its own (sbin/ubx-msgrates): sent right after
+        the epoch's time messages, its ~400 bytes made gpsd stamp some seconds ~35 ms late.
+        A poll answered mid-second keeps it well clear of them; gpsd still turns the reply
+        into the SKY report read above. Needs root (gpsd's control socket)."""
+        frame = bytes.fromhex("b56201350000" "36a3")
+        while True:
+            time.sleep(SKY_POLL - time.time() % SKY_POLL + 0.5)
+            with self.lock:
+                path = (self.device or {}).get("path") or "/dev/serial0"
+            try:
+                c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                c.settimeout(2)
+                c.connect("/run/gpsd.sock")
+                c.sendall(b"&" + path.encode() + b"=" + frame.hex().encode() + b"\n")
+                c.recv(64)
+                c.close()
+            except OSError:
+                pass
 
     def snapshot(self):
         with self.lock:
@@ -449,6 +474,7 @@ def main():
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     gps = Gpsd()
     gps.start()
+    threading.Thread(target=gps.poll_sky, daemon=True).start()
     ref = RefclockFollower()
     poller = PollerStats()
     hist = load_history()

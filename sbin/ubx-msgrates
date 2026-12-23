@@ -10,8 +10,9 @@
 # reconfiguring but also blocks client writes, which ubx-navdb needs.
 #
 # Kept: NAV-PVT and NAV-TIMEGPS every second (gpsd time and fix),
-#       NAV-SAT every 10 s (sky view for the dashboard).
-# Off:  NAV-POSECEF, NAV-VELECEF, NAV-DOP, TIM-TP.
+#       (NAV-SAT off too: even every 10 s, gpsd stamped some of those seconds after it,
+#        35 ms late. The dashboard loses its satellite list.)
+# Off:  NAV-SAT, NAV-POSECEF, NAV-VELECEF, NAV-DOP, TIM-TP.
 # Run after gpsd has identified the receiver (ubx-msgrates.service does that).
 set -u
 PROTVER=${PROTVER:-15}
@@ -25,7 +26,7 @@ done
 sleep 5
 
 fail=0
-for m in 0x01,0x01,0 0x01,0x11,0 0x01,0x04,0 0x0d,0x01,0 0x01,0x35,10 0x01,0x07,1 0x01,0x20,1; do
+for m in 0x01,0x01,0 0x01,0x11,0 0x01,0x04,0 0x0d,0x01,0 0x01,0x35,0 0x01,0x07,1 0x01,0x20,1; do
     ok=
     for try in 1 2 3; do
         if ubxtool -P "$PROTVER" -c "0x06,0x01,$m" -v 2 2>&1 | grep -q "ACK-ACK"; then ok=1; break; fi
@@ -33,5 +34,5 @@ for m in 0x01,0x01,0 0x01,0x11,0 0x01,0x04,0 0x0d,0x01,0 0x01,0x35,10 0x01,0x07,
     done
     [ -n "$ok" ] || { echo "ubx-msgrates: no ACK for CFG-MSG $m"; fail=1; }
 done
-[ $fail -eq 0 ] && echo "ubx-msgrates: output set to NAV-PVT, NAV-TIMEGPS 1 Hz, NAV-SAT every 10 s"
+[ $fail -eq 0 ] && echo "ubx-msgrates: output set to NAV-PVT, NAV-TIMEGPS 1 Hz only"
 exit $fail
