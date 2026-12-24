@@ -7,9 +7,10 @@ identifies the receiver. So check the settings below after every gpsd start and 
 5 minutes (ubx-config.service / .timer); re-apply what differs and save to
 BBR/flash/EEPROM. Settings that already match are not touched (no fix lost).
 
-Messages (UART1): NAV-PVT and NAV-TIMEGPS every second, nothing else. NAV-SAT (~400 bytes)
-right after the time messages made gpsd stamp some seconds ~35 ms late; clockdash polls it
-mid-second for the sky view instead. All NMEA off (gpsd makes its own from UBX).
+Messages (UART1): NAV-PVT, NAV-TIMEGPS and NAV-SAT every second, nothing else. NAV-SAT
+(~400 bytes at 30+ satellites, ~35 ms at 115200) delays gpsd's time stamp; sent every second
+the delay is the same every second (a constant offset for chrony's NMEA refclock), where
+polled or every 10 s it put a comb on the NMEA trace. All NMEA off (gpsd makes its own).
 Navigation: stationary model, static hold 20 cm/s, up to 32 satellites in the solution,
 SBAS for corrections but not ranging, GPS + BeiDou (+ QZSS), GLONASS off.
 Time pulse: 1 Hz, 100 ms, rising edge, UTC, antenna cable delay 1 ns, only with a fix.
@@ -24,8 +25,8 @@ DEVICE = "/dev/serial0"
 CTL = "/run/gpsd.sock"
 
 # UART1 output rate per (class, id): 0 = off, n = every n navigation epochs
-RATES = {(0x01, 0x07): 1, (0x01, 0x20): 1,                       # NAV-PVT, NAV-TIMEGPS
-         (0x01, 0x35): 0, (0x01, 0x01): 0, (0x01, 0x11): 0,      # NAV-SAT, -POSECEF, -VELECEF
+RATES = {(0x01, 0x07): 1, (0x01, 0x20): 1, (0x01, 0x35): 1,   # NAV-PVT, NAV-TIMEGPS, NAV-SAT
+         (0x01, 0x01): 0, (0x01, 0x11): 0,                       # NAV-POSECEF, -VELECEF
          (0x01, 0x04): 0, (0x01, 0x03): 0, (0x01, 0x06): 0,      # NAV-DOP, -STATUS, -SOL
          (0x01, 0x30): 0, (0x01, 0x21): 0, (0x01, 0x22): 0,      # NAV-SVINFO, -TIMEUTC, -CLOCK
          (0x0d, 0x01): 0,                                        # TIM-TP
