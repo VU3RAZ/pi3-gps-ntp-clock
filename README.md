@@ -33,7 +33,7 @@ The 8.9 µs is not jitter: the kernel source was making the whole clock run abou
 ### Why the kernel PPS is slow and noisy on a Pi 3
 On a Pi 3, a GPIO edge goes first to the GPIO block, then to the VideoCore interrupt controller, then to the ARM local interrupt controller, and only then reaches a core. That core finds the GPIO bank, calls the pinctrl handler, which calls the PPS handler, which finally reads the clock. Every step involves peripheral-bus reads, and the latency adds up to several µs. Worse, it varies:
 
-- **Peripheral interrupts are dealt round-robin to all four cores**, and on this SoC their affinity **cannot be changed** (`/proc/irq/*/smp_affinity` returns `Operation not permitted`). The PPS interrupt lands on whichever core is next, busy or not.
+- **Peripheral interrupts are dealt round-robin to all four cores**, and on this SoC their affinity **cannot be changed** (`/proc/irq/*/smp_affinity` returns `Operation not permitted`). The PPS interrupt lands on whichever core is next, busy or not. (The kernel's interrupt chip moves the routing to the next core on every interrupt; `kernel/` has a patch that keeps it off the isolated core.)
 - **The USB controller (`dwc_otg`) raises thousands of FIQs per second**, which outrank normal interrupts. With a USB device streaming (an SDR, say), a PPS edge often has to wait for one to finish.
 - The driver stamps the time *after* all of that, so it cannot know how late it was.
 
@@ -76,6 +76,7 @@ Thermal: the Pi's crystal frequency follows the SoC temperature (this unit measu
 ```
 boot/config.txt.snippet        UART on PL011, disable-bt, pps-gpio on GPIO21 with pull-down
 boot/cmdline.txt.snippet       isolcpus=3
+kernel/                        patch: peripheral interrupts skip the isolcpus core (build/install notes)
 chrony/chrony.conf             refclocks: NMEA (SHM 0), kernel PPS (backup), PPSP (ppspoll, prefer)
 gpsd/gpsd.default              /etc/default/gpsd: -n -G -s 115200
 ppspoll/ppspoll.c, Makefile    the poller (v3 fit method; v2 bracket method with -M 0)
@@ -104,7 +105,7 @@ Run on the Pi as root, from a clone of this repository. Check every file against
    apt install chrony gpsd gpsd-clients pps-tools gcc make
    systemctl disable --now hciuart
    ```
-2. **Boot configuration.** Add `boot/config.txt.snippet` to `/boot/firmware/config.txt`, and append `isolcpus=3` to `/boot/firmware/cmdline.txt`. Reboot, then check `ppstest /dev/pps0` and that `cat /dev/serial0` shows GPS data.
+2. **Boot configuration.** Add `boot/config.txt.snippet` to `/boot/firmware/config.txt`, and append `isolcpus=3` to `/boot/firmware/cmdline.txt`. Reboot, then check `ppstest /dev/pps0` and that `cat /dev/serial0` shows GPS data. Optional but recommended: the kernel patch in `kernel/`, without which core 3 still takes a quarter of all peripheral interrupts (ppspoll drops ≈36 % of pulses instead of ≈12 %).
 3. **GPS at 115200 baud.** At 9600 baud a full burst of NMEA sentences takes ≈0.8 s per second, and the serial timestamp gpsd reports moves around between restarts. Switch the receiver and save the setting in it:
    ```sh
    gpsctl -s 115200 /dev/serial0
