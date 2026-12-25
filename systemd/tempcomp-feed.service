@@ -1,0 +1,14 @@
+[Unit]
+Description=Smoothed SoC temperature for chrony tempcomp (crystal frequency feed-forward)
+Before=chrony.service
+
+[Service]
+ExecStart=/usr/local/sbin/tempcomp-feed
+Nice=10
+CPUAffinity=0-2
+Restart=always
+RestartSec=5
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target

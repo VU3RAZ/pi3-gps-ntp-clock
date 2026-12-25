@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""tempcomp-feed: smoothed SoC temperature for chrony's tempcomp directive.
+
+The Pi 3's crystal frequency follows the SoC temperature (about -0.19 ppm/degC here), but with a lag of several
+minutes (the sensor is in the SoC, the crystal is beside it), and the sensor reads in 0.54 degC steps (~100 ppb
+each). Feeding the raw sensor to chrony would inject those steps at the wrong time. This samples the sensor every
+second (the reading dithers between steps, so averaging recovers sub-step resolution), applies a first-order lag
+(time constant TAU, fitted to chrony's frequency) and writes the result in millidegrees to OUT for chrony:
+
+    tempcomp /run/tempcomp/temp 10 60000 0.0 0.0001901 -3.3e-9
+
+Usage: tempcomp-feed [--tau SECONDS] [--sensor PATH] [--out PATH]
+"""
+import argparse, os, time
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--tau", type=float, default=480.0, help="lag time constant, s (default 480)")
+ap.add_argument("--sensor", default="/sys/class/thermal/thermal_zone0/temp")
+ap.add_argument("--out", default="/run/tempcomp/temp")
+a = ap.parse_args()
+
+def read():
+    with open(a.sensor) as f:
+        return float(f.read())
+
+os.makedirs(os.path.dirname(a.out), exist_ok=True)
+tmp = a.out + ".tmp"
+# On a restart, carry on from the last value written (if under 2 min old): the SoC warms by ~1 degC for a
+# few seconds while Python starts, so fresh readings would step the compensation by ~0.2 ppm.
+# At boot, start from the median of 31 readings over 3 s.
+x = None
+try:
+    if time.time() - os.path.getmtime(a.out) < 120:
+        with open(a.out) as f:
+            x = float(f.read())
+except (OSError, ValueError):
+    pass
+if x is None:
+    first = []
+    for _ in range(31):
+        first.append(read())
+        time.sleep(0.1)
+    x = sorted(first)[15]
+t_prev = time.monotonic()
+next_t = t_prev
+while True:
+    try:
+        v = read()
+    except OSError:
+        v = None
+    now = time.monotonic()
+    if v is not None:
+        dt = now - t_prev
+        x += (v - x) * min(1.0, dt / a.tau)
+    t_prev = now
+    with open(tmp, "w") as f:
+        f.write("%.1f\n" % x)
+    os.replace(tmp, a.out)
+    next_t += 1.0
+    time.sleep(max(0.0, next_t - time.monotonic()))

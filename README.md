@@ -77,6 +77,8 @@ Thermal: the Pi's crystal frequency follows the SoC temperature (this unit measu
 boot/config.txt.snippet        UART on PL011, disable-bt, pps-gpio on GPIO21 with pull-down
 boot/cmdline.txt.snippet       isolcpus=3
 kernel/                        patch: peripheral interrupts skip the isolcpus core (build/install notes)
+sbin/tempcomp-feed             smoothed SoC temperature for chrony tempcomp (crystal feed-forward)
+systemd/tempcomp-feed.service  runs it, before chrony
 chrony/chrony.conf             refclocks: NMEA (SHM 0), kernel PPS (backup), PPSP (ppspoll, prefer)
 gpsd/gpsd.default              /etc/default/gpsd: -n -G -s 115200
 ppspoll/ppspoll.c, Makefile    the poller (v3 fit method; v2 bracket method with -M 0)
